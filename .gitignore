@@ -47,3 +47,4 @@ build/
 /.idea/
 /ANONET_PROGRESS_PPT_PROMPT.md
 .gitignore
+/PPT_GENERATION_PROMPT.md

@@ -38,6 +38,7 @@ import com.anonet.anonetclient.logging.AnonetLogger;
 import com.anonet.anonetclient.onion.CircuitBuilder;
 import com.anonet.anonetclient.onion.OnionRelay;
 import com.anonet.anonetclient.publicnet.NatTraversalService;
+import com.anonet.anonetclient.relay.PublicRelayManager;
 import com.anonet.anonetclient.relay.RelayNode;
 import com.anonet.anonetclient.relay.RelayProtocol;
 import com.anonet.anonetclient.security.RateLimiter;
@@ -61,6 +62,7 @@ import javafx.scene.control.SelectionMode;
 import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
 import javafx.scene.control.TextField;
+import javafx.scene.image.Image;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
@@ -106,6 +108,7 @@ public class AnonetApplication extends Application {
     private KnownPeersStore knownPeersStore;
 
     private RelayNode relayNode;
+    private PublicRelayManager publicRelayManager;
     private OnionRelay onionRelay;
     private CircuitBuilder circuitBuilder;
     private ScheduledExecutorService scheduler;
@@ -181,6 +184,13 @@ public class AnonetApplication extends Application {
         Scene scene = new Scene(rootLayout, WINDOW_WIDTH, WINDOW_HEIGHT);
 
         primaryStage.setTitle(APP_TITLE);
+        primaryStage.getIcons().addAll(
+            new Image(getClass().getResourceAsStream("/anonet-256.png")),
+            new Image(getClass().getResourceAsStream("/anonet-128.png")),
+            new Image(getClass().getResourceAsStream("/anonet-64.png")),
+            new Image(getClass().getResourceAsStream("/anonet-32.png")),
+            new Image(getClass().getResourceAsStream("/anonet-16.png"))
+        );
         primaryStage.setScene(scene);
         primaryStage.setResizable(true);
         primaryStage.setMinWidth(600);
@@ -389,6 +399,28 @@ public class AnonetApplication extends Application {
 
     private void initializeNatTraversalService() {
         natTraversalService = new NatTraversalService(localIdentity);
+        initializePublicRelayManager();
+    }
+
+    private void initializePublicRelayManager() {
+        List<String> relayUrls = appSettings.getPublicRelayNodes();
+        if (relayUrls.isEmpty()) {
+            LOG.info("No public relay nodes configured");
+            return;
+        }
+
+        publicRelayManager = new PublicRelayManager(localIdentity);
+        publicRelayManager.setStatusCallback(status ->
+                LOG.info("[PublicRelay] %s", status));
+        publicRelayManager.setRelayNodes(relayUrls);
+        natTraversalService.setPublicRelayManager(publicRelayManager);
+
+        CompletableFuture.runAsync(() -> {
+            LOG.info("Running initial health check on %d public relay nodes", relayUrls.size());
+            publicRelayManager.healthCheckAll();
+            LOG.info("Public relay health check complete: %d/%d healthy",
+                    publicRelayManager.getHealthyCount(), relayUrls.size());
+        });
     }
 
     private void startRelayNode() {
@@ -520,6 +552,13 @@ public class AnonetApplication extends Application {
         if (relayNode != null) {
             try {
                 relayNode.close();
+            } catch (Exception ignored) {
+            }
+        }
+
+        if (publicRelayManager != null) {
+            try {
+                publicRelayManager.close();
             } catch (Exception ignored) {
             }
         }
@@ -733,6 +772,8 @@ public class AnonetApplication extends Application {
                     LOG.info("Onion relay stopped via settings");
                 }
             }
+
+            initializePublicRelayManager();
         });
         dialog.show();
     }

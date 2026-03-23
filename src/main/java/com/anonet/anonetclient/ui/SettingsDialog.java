@@ -28,6 +28,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.Separator;
 import javafx.scene.control.Spinner;
 import javafx.scene.control.SpinnerValueFactory;
+import javafx.scene.control.TextArea;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import javafx.scene.text.Font;
@@ -39,12 +40,14 @@ import javafx.stage.Stage;
 import java.io.File;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Consumer;
 
 public final class SettingsDialog {
 
     private static final double DIALOG_WIDTH = 500;
-    private static final double DIALOG_HEIGHT = 550;
+    private static final double DIALOG_HEIGHT = 650;
 
     private final Stage dialogStage;
     private final Settings currentSettings;
@@ -58,6 +61,7 @@ public final class SettingsDialog {
     private Spinner<Integer> maxConnectionsSpinner;
     private Label downloadPathLabel;
     private Path downloadPath;
+    private TextArea relayNodesTextArea;
 
     public SettingsDialog(Stage owner, Settings currentSettings, Consumer<Settings> onSave) {
         this.currentSettings = currentSettings;
@@ -69,6 +73,7 @@ public final class SettingsDialog {
         dialogStage.initModality(Modality.APPLICATION_MODAL);
         dialogStage.setTitle("Settings");
         dialogStage.setResizable(false);
+        dialogStage.getIcons().add(new javafx.scene.image.Image(getClass().getResourceAsStream("/anonet-64.png")));
     }
 
     public void show() {
@@ -88,11 +93,12 @@ public final class SettingsDialog {
         title.setStyle("-fx-text-fill: #ffffff;");
 
         VBox networkSection = createNetworkSection();
+        VBox relayNodesSection = createRelayNodesSection();
         VBox privacySection = createPrivacySection();
         VBox generalSection = createGeneralSection();
         HBox buttonBox = createButtonBox();
 
-        layout.getChildren().addAll(title, networkSection, new Separator(), privacySection, new Separator(), generalSection, buttonBox);
+        layout.getChildren().addAll(title, networkSection, new Separator(), relayNodesSection, new Separator(), privacySection, new Separator(), generalSection, buttonBox);
         return layout;
     }
 
@@ -122,6 +128,32 @@ public final class SettingsDialog {
         maxConnectionsBox.getChildren().addAll(maxConnectionsLabel, maxConnectionsSpinner);
 
         section.getChildren().addAll(sectionTitle, autoStartDhtCheckbox, enableRelayCheckbox, maxConnectionsBox);
+        return section;
+    }
+
+    private VBox createRelayNodesSection() {
+        VBox section = new VBox(8);
+
+        Label sectionTitle = new Label("Public Relay Nodes");
+        sectionTitle.setFont(Font.font("System", FontWeight.BOLD, 14));
+        sectionTitle.setStyle("-fx-text-fill: #16c79a;");
+
+        Label relayNote = new Label("One relay address per line (host:port). Used as fallback when direct P2P fails.");
+        relayNote.setStyle("-fx-text-fill: #a0a0a0; -fx-font-size: 10;");
+        relayNote.setWrapText(true);
+
+        relayNodesTextArea = new TextArea();
+        relayNodesTextArea.setPrefRowCount(3);
+        relayNodesTextArea.setPrefHeight(70);
+        relayNodesTextArea.setPromptText("relay1.example.com:51822\nrelay2.example.com:51822");
+        relayNodesTextArea.setStyle("-fx-control-inner-background: #0f3460; -fx-text-fill: #ffffff; -fx-font-size: 11;");
+
+        List<String> existingNodes = currentSettings.getPublicRelayNodes();
+        if (existingNodes != null && !existingNodes.isEmpty()) {
+            relayNodesTextArea.setText(String.join("\n", existingNodes));
+        }
+
+        section.getChildren().addAll(sectionTitle, relayNote, relayNodesTextArea);
         return section;
     }
 
@@ -216,6 +248,17 @@ public final class SettingsDialog {
     }
 
     private void saveSettings() {
+        List<String> relayNodes = new ArrayList<>();
+        String relayText = relayNodesTextArea.getText();
+        if (relayText != null && !relayText.isBlank()) {
+            for (String line : relayText.split("\n")) {
+                String trimmed = line.trim();
+                if (!trimmed.isEmpty()) {
+                    relayNodes.add(trimmed);
+                }
+            }
+        }
+
         Settings newSettings = new Settings(
             autoStartDhtCheckbox.isSelected(),
             enableRelayCheckbox.isSelected(),
@@ -223,7 +266,8 @@ public final class SettingsDialog {
             showNotificationsCheckbox.isSelected(),
             maxConnectionsSpinner.getValue(),
             themeComboBox.getValue(),
-            downloadPath
+            downloadPath,
+            relayNodes
         );
 
         if (onSave != null) {
@@ -240,9 +284,11 @@ public final class SettingsDialog {
         private final int maxConnections;
         private final String theme;
         private final Path downloadPath;
+        private final List<String> publicRelayNodes;
 
         public Settings(boolean autoStartDht, boolean enableRelay, boolean enableOnion,
-                       boolean showNotifications, int maxConnections, String theme, Path downloadPath) {
+                       boolean showNotifications, int maxConnections, String theme, Path downloadPath,
+                       List<String> publicRelayNodes) {
             this.autoStartDht = autoStartDht;
             this.enableRelay = enableRelay;
             this.enableOnion = enableOnion;
@@ -250,11 +296,17 @@ public final class SettingsDialog {
             this.maxConnections = maxConnections;
             this.theme = theme;
             this.downloadPath = downloadPath;
+            this.publicRelayNodes = publicRelayNodes != null ? new ArrayList<>(publicRelayNodes) : new ArrayList<>();
+        }
+
+        public Settings(boolean autoStartDht, boolean enableRelay, boolean enableOnion,
+                       boolean showNotifications, int maxConnections, String theme, Path downloadPath) {
+            this(autoStartDht, enableRelay, enableOnion, showNotifications, maxConnections, theme, downloadPath, new ArrayList<>());
         }
 
         public static Settings defaults() {
             Path defaultDownload = Paths.get(System.getProperty("user.home"), ".anonet", "downloads");
-            return new Settings(true, true, false, true, 5, "Dark (Default)", defaultDownload);
+            return new Settings(true, true, false, true, 5, "Dark (Default)", defaultDownload, new ArrayList<>());
         }
 
         public boolean isAutoStartDht() { return autoStartDht; }
@@ -264,5 +316,6 @@ public final class SettingsDialog {
         public int getMaxConnections() { return maxConnections; }
         public String getTheme() { return theme; }
         public Path getDownloadPath() { return downloadPath; }
+        public List<String> getPublicRelayNodes() { return new ArrayList<>(publicRelayNodes); }
     }
 }

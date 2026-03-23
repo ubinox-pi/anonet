@@ -71,6 +71,7 @@ public final class AddContactDialog {
         dialogStage.initModality(Modality.APPLICATION_MODAL);
         dialogStage.setTitle("Add Contact");
         dialogStage.setResizable(false);
+        dialogStage.getIcons().add(new javafx.scene.image.Image(getClass().getResourceAsStream("/anonet-64.png")));
     }
 
     public void show() {

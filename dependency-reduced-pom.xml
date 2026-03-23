@@ -78,6 +78,15 @@
           </execution>
         </executions>
       </plugin>
+      <plugin>
+        <groupId>com.gluonhq</groupId>
+        <artifactId>gluonfx-maven-plugin</artifactId>
+        <version>1.0.23</version>
+        <configuration>
+          <target>android</target>
+          <mainClass>com.example.MainApp</mainClass>
+        </configuration>
+      </plugin>
     </plugins>
   </build>
   <dependencies>

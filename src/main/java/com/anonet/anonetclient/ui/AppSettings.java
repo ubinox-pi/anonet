@@ -27,6 +27,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
 
 public final class AppSettings {
 
@@ -44,6 +46,7 @@ public final class AppSettings {
     private String theme = "Dark (Default)";
     private String downloadPath;
     private String displayName = "";
+    private List<String> publicRelayNodes = new ArrayList<>();
 
     public AppSettings() {
         Path anonetDir = Paths.get(System.getProperty("user.home"), ".anonet");
@@ -89,6 +92,7 @@ public final class AppSettings {
         theme = extractString(json, "theme", "Dark (Default)");
         downloadPath = extractString(json, "downloadPath", downloadPath);
         displayName = extractString(json, "displayName", "");
+        publicRelayNodes = extractStringList(json, "publicRelayNodes");
     }
 
     private String toJson() {
@@ -102,7 +106,13 @@ public final class AppSettings {
         sb.append("  \"maxConnections\": ").append(maxConnections).append(",\n");
         sb.append("  \"theme\": \"").append(escapeJson(theme)).append("\",\n");
         sb.append("  \"downloadPath\": \"").append(escapeJson(downloadPath)).append("\",\n");
-        sb.append("  \"displayName\": \"").append(escapeJson(displayName)).append("\"\n");
+        sb.append("  \"displayName\": \"").append(escapeJson(displayName)).append("\",\n");
+        sb.append("  \"publicRelayNodes\": [");
+        for (int i = 0; i < publicRelayNodes.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append("\"").append(escapeJson(publicRelayNodes.get(i))).append("\"");
+        }
+        sb.append("]\n");
         sb.append("}");
         return sb.toString();
     }
@@ -163,6 +173,35 @@ public final class AppSettings {
         return value.replace("\\\"", "\"").replace("\\n", "\n").replace("\\\\", "\\");
     }
 
+    private List<String> extractStringList(String json, String key) {
+        List<String> result = new ArrayList<>();
+        String pattern = "\"" + key + "\"";
+        int idx = json.indexOf(pattern);
+        if (idx == -1) return result;
+        int bracketStart = json.indexOf('[', idx);
+        if (bracketStart == -1) return result;
+        int bracketEnd = json.indexOf(']', bracketStart);
+        if (bracketEnd == -1) return result;
+        String arrayContent = json.substring(bracketStart + 1, bracketEnd).trim();
+        if (arrayContent.isEmpty()) return result;
+        int pos = 0;
+        while (pos < arrayContent.length()) {
+            int startQuote = arrayContent.indexOf('"', pos);
+            if (startQuote == -1) break;
+            int endQuote = startQuote + 1;
+            while (endQuote < arrayContent.length()) {
+                char c = arrayContent.charAt(endQuote);
+                if (c == '"' && arrayContent.charAt(endQuote - 1) != '\\') break;
+                endQuote++;
+            }
+            if (endQuote < arrayContent.length()) {
+                result.add(unescapeJson(arrayContent.substring(startQuote + 1, endQuote)));
+            }
+            pos = endQuote + 1;
+        }
+        return result;
+    }
+
     public boolean isAutoStartDht() { return autoStartDht; }
     public void setAutoStartDht(boolean value) { this.autoStartDht = value; }
 
@@ -190,10 +229,14 @@ public final class AppSettings {
     public String getDisplayName() { return displayName; }
     public void setDisplayName(String value) { this.displayName = value; }
 
+    public List<String> getPublicRelayNodes() { return new ArrayList<>(publicRelayNodes); }
+    public void setPublicRelayNodes(List<String> value) { this.publicRelayNodes = value != null ? new ArrayList<>(value) : new ArrayList<>(); }
+
     public SettingsDialog.Settings toDialogSettings() {
         return new SettingsDialog.Settings(
             autoStartDht, enableRelay, enableOnion, showNotifications,
-            maxConnections, theme, Paths.get(downloadPath)
+            maxConnections, theme, Paths.get(downloadPath),
+            publicRelayNodes
         );
     }
 
@@ -205,5 +248,6 @@ public final class AppSettings {
         this.maxConnections = settings.getMaxConnections();
         this.theme = settings.getTheme();
         this.downloadPath = settings.getDownloadPath().toString();
+        this.publicRelayNodes = settings.getPublicRelayNodes();
     }
 }

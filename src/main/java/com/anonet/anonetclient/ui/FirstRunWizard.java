@@ -62,6 +62,7 @@ public final class FirstRunWizard {
         wizardStage.initModality(Modality.APPLICATION_MODAL);
         wizardStage.initStyle(StageStyle.UNDECORATED);
         wizardStage.setTitle("Welcome to ANONET");
+        wizardStage.getIcons().add(new javafx.scene.image.Image(getClass().getResourceAsStream("/anonet-64.png")));
     }
 
     public void show() {

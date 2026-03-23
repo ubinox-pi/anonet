@@ -1,3 +1,8 @@
+package com.anonet.anonetclient.contacts;
+
+import java.security.PublicKey;
+import java.util.Objects;
+
 /*
  * Copyright (c) 2026 Ramjee Prasad
  * Licensed under a custom Non-Commercial, Attribution, Share-Alike License.
@@ -15,12 +20,6 @@
  *   - The code must be shared under the same license.
  *   - Commercial use is strictly prohibited.
  */
-
-package com.anonet.anonetclient.contacts;
-
-import java.security.PublicKey;
-import java.util.Objects;
-
 public final class Contact {
 
     private final String displayName;
