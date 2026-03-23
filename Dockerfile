@@ -10,9 +10,9 @@ RUN chmod +x mvnw && ./mvnw clean package -DskipTests -q
 FROM eclipse-temurin:25-jre
 
 WORKDIR /app
-COPY --from=build /app/target/anonet-client-1.0-SNAPSHOT.jar relay.jar
+COPY --from=build /app/target/anonet-client-1.0-SNAPSHOT.jar anonet-node.jar
 
-EXPOSE 51822
+EXPOSE 51821 51822 51823
 
-ENTRYPOINT ["java", "--add-opens", "java.base/sun.misc=ALL-UNNAMED", "-cp", "relay.jar", "com.anonet.anonetclient.relay.RelayServerMain"]
+ENTRYPOINT ["java", "--add-opens", "java.base/sun.misc=ALL-UNNAMED", "-cp", "anonet-node.jar", "com.anonet.anonetclient.relay.RelayServerMain"]
 CMD ["51822"]

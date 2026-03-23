@@ -20,58 +20,91 @@ are permitted provided that the following conditions are met:
 
 package com.anonet.anonetclient.relay;
 
+import com.anonet.anonetclient.identity.IdentityManager;
+import com.anonet.anonetclient.identity.LocalIdentity;
 import com.anonet.anonetclient.logging.AnonetLogger;
+import com.anonet.anonetclient.onion.OnionRelay;
+import com.anonet.anonetclient.security.RateLimiter;
+import com.anonet.anonetclient.transfer.FileTransferService;
 
-import java.io.IOException;
+import java.io.File;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 
 public final class RelayServerMain {
 
     private static final AnonetLogger LOG = AnonetLogger.get(RelayServerMain.class);
 
     public static void main(String[] args) {
-        int port = RelayProtocol.RELAY_PORT;
+        int relayPort = RelayProtocol.RELAY_PORT;
 
         if (args.length > 0) {
             try {
-                port = Integer.parseInt(args[0]);
+                relayPort = Integer.parseInt(args[0]);
             } catch (NumberFormatException e) {
                 System.err.println("Invalid port: " + args[0]);
-                System.err.println("Usage: java -cp anonet-client.jar com.anonet.anonetclient.relay.RelayServerMain [port]");
+                System.err.println("Usage: java -cp anonet-client.jar com.anonet.anonetclient.relay.RelayServerMain [relay-port]");
                 System.exit(1);
             }
         }
 
         LOG.info("========================================");
-        LOG.info("ANONET PUBLIC RELAY SERVER");
-        LOG.info("  Port: %d", port);
-        LOG.info("  Protocol: ANONET Relay v%s", RelayProtocol.PROTOCOL_VERSION);
+        LOG.info("ANONET NODE SERVER (Headless)");
         LOG.info("========================================");
 
-        try (RelayNode relayNode = new RelayNode(port)) {
-            relayNode.setStatusCallback(status -> LOG.info("[Relay] %s", status));
+        IdentityManager identityManager = new IdentityManager();
+        LocalIdentity identity = identityManager.loadOrCreateIdentity();
+        LOG.info("Identity loaded: %s", identity.getFingerprint());
 
-            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-                LOG.info("Shutdown signal received");
-                try {
-                    relayNode.close();
-                } catch (Exception e) {
-                    LOG.error("Error during shutdown: %s", e.getMessage());
-                }
-                LOG.info("Relay server stopped");
-            }));
+        RelayNode relayNode = new RelayNode(relayPort);
+        relayNode.setStatusCallback(status -> LOG.info("[Relay] %s", status));
 
-            try {
-                relayNode.start();
-                LOG.info("Relay server listening on port %d", relayNode.getActualPort());
-                LOG.info("Press Ctrl+C to stop");
+        OnionRelay onionRelay = new OnionRelay(identity);
+        onionRelay.setStatusCallback(status -> LOG.info("[Onion] %s", status));
 
-                Thread.currentThread().join();
-            } catch (Exception e) {
-                LOG.error("Relay server failed: %s", e.getMessage());
-                System.exit(1);
-            }
-        } catch (IOException e) {
-            throw new RuntimeException(e);
+        Path downloadDir = Paths.get(System.getProperty("user.home"), ".anonet", "downloads");
+        downloadDir.toFile().mkdirs();
+        FileTransferService transferService = new FileTransferService(identity, downloadDir);
+        transferService.setTrustChecker(fingerprint -> true);
+        transferService.setReceiverRateLimiter(new RateLimiter(10, 1));
+
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            LOG.info("Shutdown signal received");
+            try { relayNode.close(); } catch (Exception ignored) {}
+            try { onionRelay.close(); } catch (Exception ignored) {}
+            transferService.shutdown();
+            LOG.info("All services stopped");
+        }));
+
+        try {
+            relayNode.start();
+            LOG.info("Relay server started on port %d", relayNode.getActualPort());
+
+            onionRelay.start();
+            LOG.info("Onion relay started on port %d", OnionRelay.DEFAULT_PORT);
+
+            transferService.startReceiver(
+                    progress -> LOG.debug("[Transfer] %.0f%% (%d/%d bytes)",
+                            progress.getPercentage(), progress.getBytesTransferred(), progress.getTotalBytes()),
+                    file -> LOG.info("[Transfer] File received: %s", file.getName())
+            );
+            LOG.info("File transfer receiver started");
+
+            LOG.info("========================================");
+            LOG.info("ANONET NODE SERVER RUNNING");
+            LOG.info("  Identity:  %s", identity.getFingerprint());
+            LOG.info("  Relay:     port %d (TCP)", relayNode.getActualPort());
+            LOG.info("  Onion:     port %d (TCP)", OnionRelay.DEFAULT_PORT);
+            LOG.info("  Transfer:  port %d (TCP)", transferService.getReceiverPort());
+            LOG.info("  Downloads: %s", downloadDir);
+            LOG.info("  Protocol:  ANONET Relay v%s", RelayProtocol.PROTOCOL_VERSION);
+            LOG.info("========================================");
+            LOG.info("Press Ctrl+C to stop");
+
+            Thread.currentThread().join();
+        } catch (Exception e) {
+            LOG.error("Server failed: %s", e.getMessage());
+            System.exit(1);
         }
     }
 }
