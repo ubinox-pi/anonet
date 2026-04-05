@@ -2,7 +2,16 @@
 
 import { motion, useInView, AnimatePresence } from "framer-motion";
 import { useRef, useState, useEffect } from "react";
-import { Download, Github, ArrowRight, Sparkles, ChevronDown, Monitor, Apple, Terminal } from "lucide-react";
+import {
+  Download,
+  Github,
+  ArrowRight,
+  Sparkles,
+  ChevronDown,
+  Monitor,
+  Apple,
+  Terminal,
+} from "lucide-react";
 import Image from "next/image";
 
 type Platform = {
@@ -12,7 +21,6 @@ type Platform = {
   version: string;
   size: string;
   downloadUrl: string;
-  category: "windows" | "macos" | "linux";
 };
 
 const platforms: Platform[] = [
@@ -20,82 +28,25 @@ const platforms: Platform[] = [
     id: "windows",
     name: "Windows",
     icon: Monitor,
-    version: "1.0.0",
-    size: "45 MB",
-    downloadUrl: "https://github.com/ubinox-pi/anonet/releases/latest/download/anonet-windows.exe",
-    category: "windows",
+    version: "Latest",
+    size: "ZIP app bundle",
+    downloadUrl: "https://github.com/ubinox-pi/anonet/releases/latest/download/anonet-windows-x64.zip",
   },
   {
     id: "macos",
     name: "macOS",
     icon: Apple,
-    version: "1.0.0",
-    size: "42 MB",
-    downloadUrl: "https://github.com/ubinox-pi/anonet/releases/latest/download/anonet-macos.dmg",
-    category: "macos",
+    version: "Latest",
+    size: "ZIP app bundle",
+    downloadUrl: "https://github.com/ubinox-pi/anonet/releases/latest/download/anonet-macos.zip",
   },
   {
-    id: "ubuntu",
-    name: "Ubuntu",
+    id: "linux",
+    name: "Linux",
     icon: Terminal,
-    version: "1.0.0",
-    size: "40 MB",
-    downloadUrl: "https://github.com/ubinox-pi/anonet/releases/latest/download/anonet-ubuntu.deb",
-    category: "linux",
-  },
-  {
-    id: "debian",
-    name: "Debian",
-    icon: Terminal,
-    version: "1.0.0",
-    size: "40 MB",
-    downloadUrl: "https://github.com/ubinox-pi/anonet/releases/latest/download/anonet-debian.deb",
-    category: "linux",
-  },
-  {
-    id: "fedora",
-    name: "Fedora",
-    icon: Terminal,
-    version: "1.0.0",
-    size: "41 MB",
-    downloadUrl: "https://github.com/ubinox-pi/anonet/releases/latest/download/anonet-fedora.rpm",
-    category: "linux",
-  },
-  {
-    id: "redhat",
-    name: "Red Hat",
-    icon: Terminal,
-    version: "1.0.0",
-    size: "41 MB",
-    downloadUrl: "https://github.com/ubinox-pi/anonet/releases/latest/download/anonet-redhat.rpm",
-    category: "linux",
-  },
-  {
-    id: "arch",
-    name: "Arch Linux",
-    icon: Terminal,
-    version: "1.0.0",
-    size: "38 MB",
-    downloadUrl: "https://github.com/ubinox-pi/anonet/releases/latest/download/anonet-arch.pkg.tar.zst",
-    category: "linux",
-  },
-  {
-    id: "kali",
-    name: "Kali Linux",
-    icon: Terminal,
-    version: "1.0.0",
-    size: "40 MB",
-    downloadUrl: "https://github.com/ubinox-pi/anonet/releases/latest/download/anonet-kali.deb",
-    category: "linux",
-  },
-  {
-    id: "mint",
-    name: "Linux Mint",
-    icon: Terminal,
-    version: "1.0.0",
-    size: "40 MB",
-    downloadUrl: "https://github.com/ubinox-pi/anonet/releases/latest/download/anonet-mint.deb",
-    category: "linux",
+    version: "Latest",
+    size: "TAR.GZ app bundle",
+    downloadUrl: "https://github.com/ubinox-pi/anonet/releases/latest/download/anonet-linux-x64.tar.gz",
   },
 ];
 
@@ -111,15 +62,8 @@ function detectOS(): string {
   if (platform.includes("win") || userAgent.includes("win")) {
     return "windows";
   }
-  if (userAgent.includes("ubuntu")) return "ubuntu";
-  if (userAgent.includes("fedora")) return "fedora";
-  if (userAgent.includes("arch")) return "arch";
-  if (userAgent.includes("debian")) return "debian";
-  if (userAgent.includes("mint")) return "mint";
-  if (userAgent.includes("kali")) return "kali";
-  if (userAgent.includes("red hat") || userAgent.includes("redhat")) return "redhat";
   if (platform.includes("linux") || userAgent.includes("linux")) {
-    return "ubuntu";
+    return "linux";
   }
 
   return "windows";
@@ -128,13 +72,9 @@ function detectOS(): string {
 export default function DownloadSection() {
   const ref = useRef(null);
   const isInView = useInView(ref, { once: true, margin: "-100px" });
-  const [detectedOS, setDetectedOS] = useState<string>("windows");
+  const [detectedOS] = useState<string>(() => detectOS());
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setDetectedOS(detectOS());
-  }, []);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -142,12 +82,13 @@ export default function DownloadSection() {
         setIsDropdownOpen(false);
       }
     }
+
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  const primaryPlatform = platforms.find(p => p.id === detectedOS) || platforms[0];
-  const otherPlatforms = platforms.filter(p => p.id !== detectedOS);
+  const primaryPlatform = platforms.find((platform) => platform.id === detectedOS) || platforms[0];
+  const otherPlatforms = platforms.filter((platform) => platform.id !== detectedOS);
 
   return (
     <section id="download" className="py-24 px-4 relative" ref={ref}>
@@ -180,16 +121,15 @@ export default function DownloadSection() {
           </motion.div>
 
           <h2 className="text-4xl md:text-5xl font-bold mb-6">
-            Ready to Go{" "}
-            <span className="gradient-text">Anonymous?</span>
+            Ready to Go <span className="gradient-text">Anonymous?</span>
           </h2>
           <p className="text-gray-400 text-lg max-w-2xl mx-auto mb-4">
-            Download ANONET and start sharing files with military-grade encryption.
-            No account required, no servers involved.
+            Download ANONET and start sharing files with end-to-end encryption.
+            No account required, no central file server required.
           </p>
           <div className="flex items-center justify-center gap-2 text-[#00d4aa]">
             <Sparkles className="w-4 h-4" />
-            <span className="text-sm">Free & Open Source</span>
+            <span className="text-sm">Free and source-available</span>
             <Sparkles className="w-4 h-4" />
           </div>
         </motion.div>
@@ -208,10 +148,12 @@ export default function DownloadSection() {
               <div className="text-left">
                 <div className="flex items-center gap-2">
                   <h3 className="text-2xl font-bold text-white">{primaryPlatform.name}</h3>
-                  <span className="px-2 py-0.5 bg-[#00d4aa]/20 text-[#00d4aa] text-xs rounded-full">Detected</span>
+                  <span className="px-2 py-0.5 bg-[#00d4aa]/20 text-[#00d4aa] text-xs rounded-full">
+                    Detected
+                  </span>
                 </div>
                 <p className="text-gray-400 text-sm">
-                  Version {primaryPlatform.version} • {primaryPlatform.size}
+                  {primaryPlatform.version} release | {primaryPlatform.size}
                 </p>
               </div>
             </div>
@@ -234,7 +176,7 @@ export default function DownloadSection() {
                   whileHover={{ scale: 1.03 }}
                   whileTap={{ scale: 0.97 }}
                 >
-                  Other Platforms
+                  Other platforms
                   <ChevronDown className={`w-4 h-4 transition-transform ${isDropdownOpen ? "rotate-180" : ""}`} />
                 </motion.button>
 
@@ -247,7 +189,7 @@ export default function DownloadSection() {
                       transition={{ duration: 0.2 }}
                       className="absolute right-0 mt-2 w-64 bg-[#0a0a0a] border border-[#1f2937] rounded-xl shadow-2xl shadow-black/50 overflow-hidden z-50"
                     >
-                      <div className="p-2 max-h-80 overflow-y-auto">
+                      <div className="p-2">
                         {otherPlatforms.map((platform) => (
                           <a
                             key={platform.id}
@@ -276,7 +218,7 @@ export default function DownloadSection() {
           initial={{ opacity: 0, y: 20 }}
           animate={isInView ? { opacity: 1, y: 0 } : {}}
           transition={{ duration: 0.6, delay: 0.3 }}
-          className="grid grid-cols-3 md:grid-cols-9 gap-4 mb-12"
+          className="grid grid-cols-3 gap-4 mb-12"
         >
           {platforms.map((platform, index) => (
             <motion.a
@@ -285,7 +227,7 @@ export default function DownloadSection() {
               initial={{ opacity: 0, scale: 0.8 }}
               animate={isInView ? { opacity: 1, scale: 1 } : {}}
               transition={{ delay: 0.4 + index * 0.05 }}
-              className={`flex flex-col items-center gap-2 p-3 rounded-xl border transition-all hover:scale-105 ${
+              className={`flex flex-col items-center gap-2 p-4 rounded-xl border transition-all hover:scale-105 ${
                 platform.id === detectedOS
                   ? "border-[#00d4aa] bg-[#00d4aa]/10"
                   : "border-[#1f2937] hover:border-[#00d4aa]/50 hover:bg-[#111827]"
@@ -294,7 +236,7 @@ export default function DownloadSection() {
             >
               <platform.icon className={`w-6 h-6 ${platform.id === detectedOS ? "text-[#00d4aa]" : "text-gray-400"}`} />
               <span className={`text-xs text-center ${platform.id === detectedOS ? "text-[#00d4aa]" : "text-gray-500"}`}>
-                {platform.name.split(" ")[0]}
+                {platform.name}
               </span>
             </motion.a>
           ))}
@@ -315,7 +257,7 @@ export default function DownloadSection() {
             whileTap={{ scale: 0.97 }}
           >
             <Github className="w-5 h-5" />
-            View Source Code
+            View source code
             <ArrowRight className="w-4 h-4" />
           </motion.a>
 
@@ -323,7 +265,7 @@ export default function DownloadSection() {
             href="#features"
             className="text-gray-500 hover:text-[#00d4aa] transition-colors"
           >
-            Learn more about features →
+            Explore features
           </a>
         </motion.div>
       </div>

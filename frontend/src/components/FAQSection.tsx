@@ -43,7 +43,7 @@ const faqs = [
   },
   {
     question: "Is ANONET open source?",
-    answer: "Yes! ANONET is licensed under a custom Non-Commercial, Attribution, Share-Alike license. The source code is available for review, audit, and contribution. We believe transparency is essential for trustworthy security software.",
+    answer: "The source code is available for review and contribution, but the current license prohibits commercial use. That makes ANONET source-available rather than OSI-open-source. Transparency is still a core part of the project.",
   },
 ];
 

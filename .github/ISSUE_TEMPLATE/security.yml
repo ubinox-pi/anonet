@@ -1,0 +1,32 @@
+name: Security concern
+description: Report a security-sensitive problem without publishing exploit details
+title: "[security] "
+labels:
+  - security
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste private keys, secrets, or working exploit details here.
+        If private reporting is available, use that instead of this form.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      placeholder: Describe the concern at a high level.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Potential impact
+      placeholder: What could happen if this is real?
+    validations:
+      required: true
+  - type: textarea
+    id: area
+    attributes:
+      label: Affected area
+      placeholder: Identity, crypto, DHT, relay, onion, frontend, build pipeline, etc.
+    validations:
+      required: true

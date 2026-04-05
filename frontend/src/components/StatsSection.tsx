@@ -50,12 +50,12 @@ const stats = [
 ];
 
 const trustBadges = [
-  { text: "Open Source", icon: "🔓" },
-  { text: "No Telemetry", icon: "🚫" },
-  { text: "No Accounts", icon: "👤" },
-  { text: "No Tracking", icon: "🕵️" },
-  { text: "GDPR Ready", icon: "🇪🇺" },
-  { text: "Zero Knowledge", icon: "🔐" },
+  { text: "Source Available", icon: "SV" },
+  { text: "No Telemetry", icon: "NT" },
+  { text: "No Accounts", icon: "NA" },
+  { text: "No Tracking", icon: "NX" },
+  { text: "GDPR Ready", icon: "EU" },
+  { text: "Zero Knowledge", icon: "ZK" },
 ];
 
 export default function StatsSection() {
@@ -124,7 +124,7 @@ export default function StatsSection() {
                 transition={{ delay: 0.4 + index * 0.05 }}
                 className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#111827] border border-[#1f2937] hover:border-[#00d4aa]/50 transition-colors"
               >
-                <span className="text-lg">{badge.icon}</span>
+                <span className="text-xs font-semibold text-[#00d4aa]">{badge.icon}</span>
                 <span className="text-gray-300 font-medium">{badge.text}</span>
               </motion.div>
             ))}

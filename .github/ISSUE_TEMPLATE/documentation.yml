@@ -1,0 +1,30 @@
+name: Documentation improvement
+description: Suggest a documentation gap, onboarding fix, or README update
+title: "[docs] "
+labels:
+  - documentation
+  - good first issue
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve the contributor and user experience.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is unclear or missing?
+      placeholder: Describe the documentation problem.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed improvement
+      placeholder: What should be added, corrected, or reorganized?
+    validations:
+      required: true
+  - type: input
+    id: location
+    attributes:
+      label: Relevant file or section
+      placeholder: README.md, CONTRIBUTING.md, specific package docs, etc.

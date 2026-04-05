@@ -70,7 +70,7 @@ export default function HeroSection() {
           className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#111827] border border-[#1f2937] mb-8"
         >
           <span className="w-2 h-2 bg-[#00d4aa] rounded-full animate-pulse" />
-          <span className="text-sm text-gray-400">Fully Serverless • Open Source</span>
+          <span className="text-sm text-gray-400">Fully Serverless | Source Available</span>
         </motion.div>
 
         <motion.h1
@@ -123,7 +123,7 @@ export default function HeroSection() {
               initial={{ x: 0 }}
               whileHover={{ x: 5 }}
             >
-              →
+              -&gt;
             </motion.span>
           </motion.a>
 

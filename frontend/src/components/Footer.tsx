@@ -4,8 +4,14 @@ import { motion } from "framer-motion";
 import { Github, Linkedin, Mail, Heart, Globe } from "lucide-react";
 import Image from "next/image";
 
+type FooterLink = {
+  label: string;
+  href: string;
+  external?: boolean;
+};
+
 export default function Footer() {
-  const footerLinks = {
+  const footerLinks: Record<string, FooterLink[]> = {
     Product: [
       { label: "Features", href: "#features" },
       { label: "Security", href: "#security" },
@@ -13,15 +19,15 @@ export default function Footer() {
       { label: "Download", href: "#download" },
     ],
     Resources: [
-      { label: "Documentation", href: "#" },
+      { label: "Documentation", href: "https://github.com/ubinox-pi/anonet#readme", external: true },
       { label: "FAQ", href: "#faq" },
-      { label: "GitHub", href: "https://github.com/ubinox-pi/anonet" },
-      { label: "Releases", href: "https://github.com/ubinox-pi/anonet/releases" },
+      { label: "GitHub", href: "https://github.com/ubinox-pi/anonet", external: true },
+      { label: "Releases", href: "https://github.com/ubinox-pi/anonet/releases", external: true },
     ],
     Legal: [
-      { label: "Privacy Policy", href: "#" },
-      { label: "Terms of Service", href: "#" },
-      { label: "License", href: "#" },
+      { label: "Privacy Policy", href: "/privacy" },
+      { label: "Terms of Service", href: "/terms" },
+      { label: "License", href: "https://github.com/ubinox-pi/anonet/blob/main/LICENSE", external: true },
     ],
   };
 
@@ -46,10 +52,12 @@ export default function Footer() {
               </div>
               <span className="text-2xl font-bold gradient-text">ANONET</span>
             </motion.div>
+
             <p className="text-gray-500 text-sm mb-6 max-w-xs">
               Anonymous peer-to-peer encrypted file transfer.
               Share files securely with no servers required.
             </p>
+
             <div className="flex items-center gap-4">
               <motion.a
                 href="https://github.com/ubinox-pi/anonet"
@@ -100,6 +108,8 @@ export default function Footer() {
                   <li key={link.label}>
                     <a
                       href={link.href}
+                      target={link.external ? "_blank" : undefined}
+                      rel={link.external ? "noopener noreferrer" : undefined}
                       className="text-gray-500 hover:text-[#00d4aa] transition-colors text-sm"
                     >
                       {link.label}
@@ -114,7 +124,7 @@ export default function Footer() {
         <div className="border-t border-[#1f2937] pt-8">
           <div className="flex flex-col md:flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-2 text-gray-500 text-sm">
-              <span>© 2026 ANONET. Made with</span>
+              <span>(c) 2026 ANONET. Made with</span>
               <Heart className="w-4 h-4 text-red-500 fill-red-500" />
               <span>by</span>
               <a
@@ -126,10 +136,11 @@ export default function Footer() {
                 Ramjee Prasad
               </a>
             </div>
-            <div className="flex items-center gap-6 text-gray-500 text-sm">
-              <span>Open Source</span>
-              <span className="hidden sm:block">•</span>
-              <span className="hidden sm:block">MIT License</span>
+
+            <div className="flex items-center gap-3 text-gray-500 text-sm">
+              <span>Source Available</span>
+              <span className="hidden sm:block">|</span>
+              <span className="hidden sm:block">Community Source License</span>
             </div>
           </div>
         </div>

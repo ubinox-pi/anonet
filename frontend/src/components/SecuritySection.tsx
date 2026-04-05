@@ -2,7 +2,7 @@
 
 import { motion, useInView } from "framer-motion";
 import { useRef } from "react";
-import { Shield, Lock, Key, Eye, Server, CheckCircle2 } from "lucide-react";
+import { Lock, Key, Eye, Server, CheckCircle2 } from "lucide-react";
 
 const securityLayers = [
   {
@@ -34,7 +34,7 @@ const securityLayers = [
     title: "Anonymity Layer",
     subtitle: "Onion Routing",
     items: [
-      { label: "Hops", value: "3-hop circuit (Guard → Middle → Exit)" },
+      { label: "Hops", value: "3-hop circuit (Guard -> Middle -> Exit)" },
       { label: "Layered Encryption", value: "Each hop has unique key" },
       { label: "Cell Size", value: "514 bytes fixed (ID + CMD + payload)" },
       { label: "Protection", value: "No single node sees both endpoints" },
@@ -50,7 +50,7 @@ const comparisonData = [
   { feature: "No Account Required", anonet: true, dropbox: false, gdrive: false, wetransfer: true },
   { feature: "Forward Secrecy", anonet: true, dropbox: false, gdrive: false, wetransfer: false },
   { feature: "Identity Recovery", anonet: true, dropbox: true, gdrive: true, wetransfer: false },
-  { feature: "Open Source", anonet: true, dropbox: false, gdrive: false, wetransfer: false },
+  { feature: "Source Available", anonet: true, dropbox: false, gdrive: false, wetransfer: false },
   { feature: "Direct P2P Transfer", anonet: true, dropbox: false, gdrive: false, wetransfer: false },
 ];
 
@@ -150,28 +150,28 @@ export default function SecuritySection() {
                       {row.anonet ? (
                         <CheckCircle2 className="w-5 h-5 text-[#00d4aa] mx-auto" />
                       ) : (
-                        <span className="text-gray-600">—</span>
+                        <span className="text-gray-600">-</span>
                       )}
                     </td>
                     <td className="py-3 text-center">
                       {row.dropbox ? (
                         <CheckCircle2 className="w-5 h-5 text-gray-500 mx-auto" />
                       ) : (
-                        <span className="text-gray-600">—</span>
+                        <span className="text-gray-600">-</span>
                       )}
                     </td>
                     <td className="py-3 text-center">
                       {row.gdrive ? (
                         <CheckCircle2 className="w-5 h-5 text-gray-500 mx-auto" />
                       ) : (
-                        <span className="text-gray-600">—</span>
+                        <span className="text-gray-600">-</span>
                       )}
                     </td>
                     <td className="py-3 text-center">
                       {row.wetransfer ? (
                         <CheckCircle2 className="w-5 h-5 text-gray-500 mx-auto" />
                       ) : (
-                        <span className="text-gray-600">—</span>
+                        <span className="text-gray-600">-</span>
                       )}
                     </td>
                   </motion.tr>

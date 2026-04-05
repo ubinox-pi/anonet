@@ -1,0 +1,31 @@
+name: Frontend issue or enhancement
+description: Report or propose work for the Next.js landing page
+title: "[frontend] "
+labels:
+  - frontend
+  - help wanted
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      placeholder: Describe the frontend issue or idea.
+    validations:
+      required: true
+  - type: textarea
+    id: affected
+    attributes:
+      label: Affected section
+      placeholder: Hero, FAQ, Download section, layout, animations, metadata, etc.
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior or result
+      placeholder: What should the page do instead?
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Screenshots or supporting details
+      placeholder: Paste screenshots, notes, or reproduction steps.

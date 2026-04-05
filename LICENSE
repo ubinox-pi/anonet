@@ -1,0 +1,62 @@
+ANONET Community Source License 1.0
+
+Copyright (c) 2026 Ramjee Prasad
+
+This license applies to the ANONET repository unless a file states otherwise.
+
+Important notice:
+
+1. This license is source-available.
+2. This license is not an OSI-approved open-source license because it prohibits commercial use.
+3. Community contributions are welcome, but redistributed derivative works must remain under this same license.
+
+Permission grant
+
+Subject to the conditions below, you are granted a worldwide, non-exclusive, non-transferable, revocable license to:
+
+1. use, copy, run, and study the software for personal, educational, research, evaluation, and other non-commercial purposes;
+2. modify the software for personal, educational, research, evaluation, and other non-commercial purposes; and
+3. redistribute the original software or modified versions in source or binary form for non-commercial purposes only.
+
+Conditions
+
+You may exercise the permission grant above only if all of the following conditions are met:
+
+1. Attribution is required.
+   You must keep the existing copyright notices, license notices, and author attribution in source distributions and include clear attribution to the original project in any substantial redistribution.
+
+2. Share-alike applies.
+   If you distribute modified versions of the software, in source or binary form, you must license the modified work under this same license.
+
+3. Changes must be identified.
+   If you distribute a modified version, you must clearly state that changes were made.
+
+4. License text must travel with redistribution.
+   Any redistribution of the software, whether modified or unmodified, must include this license text.
+
+Commercial use restriction
+
+Commercial use is not permitted under this license without prior written permission from the copyright holder.
+
+For the purpose of this license, commercial use includes using the software or a modified version of it:
+
+1. to sell a product or service;
+2. to provide paid hosting, support, consulting, or managed services built substantially on the software;
+3. as part of a product, platform, or internal business workflow primarily intended for commercial advantage or monetary compensation; or
+4. in any other activity where the primary purpose is commercial gain.
+
+Contributions
+
+Unless explicitly agreed otherwise in writing, any contribution intentionally submitted for inclusion in this repository is provided under this same license, without additional terms.
+
+No trademark license
+
+This license does not grant permission to use the project name, logos, branding, or marks except as reasonably necessary for truthful attribution.
+
+No warranty
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, AND NON-INFRINGEMENT.
+
+Limitation of liability
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OF OR OTHER DEALINGS IN THE SOFTWARE.

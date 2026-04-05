@@ -9,6 +9,8 @@
   --accent: #8b5cf6;
   --card-bg: #111827;
   --card-border: #1f2937;
+  --font-sans-stack: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --font-mono-stack: "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 }
 
 @theme inline {
@@ -20,8 +22,8 @@
   --color-accent: var(--accent);
   --color-card-bg: var(--card-bg);
   --color-card-border: var(--card-border);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-sans-stack);
+  --font-mono: var(--font-mono-stack);
 }
 
 * {
@@ -49,7 +51,7 @@ html {
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: system-ui, -apple-system, sans-serif;
+  font-family: var(--font-sans);
   overflow-x: hidden;
 }
 

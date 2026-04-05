@@ -1,7 +1,7 @@
 /*
 
 Copyright (c) 2026 Ramjee Prasad
-Licensed under a custom Non-Commercial, Attribution, Share-Alike License.
+Licensed under a custom Non-Commercial, Attribution, Share-Alike Licenve se.
 See the LICENSE file in the project root for full license information.
 
 Project: anonet-client
@@ -27,7 +27,6 @@ import com.anonet.anonetclient.onion.OnionRelay;
 import com.anonet.anonetclient.security.RateLimiter;
 import com.anonet.anonetclient.transfer.FileTransferService;
 
-import java.io.File;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
@@ -63,9 +62,9 @@ public final class RelayServerMain {
         onionRelay.setStatusCallback(status -> LOG.info("[Onion] %s", status));
 
         Path downloadDir = Paths.get(System.getProperty("user.home"), ".anonet", "downloads");
-        downloadDir.toFile().mkdirs();
+        boolean dir = downloadDir.toFile().mkdirs();
         FileTransferService transferService = new FileTransferService(identity, downloadDir);
-        transferService.setTrustChecker(fingerprint -> true);
+        transferService.setTrustChecker(_ -> true);
         transferService.setReceiverRateLimiter(new RateLimiter(10, 1));
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
