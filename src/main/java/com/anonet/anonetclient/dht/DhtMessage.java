@@ -199,21 +199,30 @@ public final class DhtMessage {
     }
 
     private static byte[] encodeContacts(List<DhtContact> contacts) {
-        int contactSize = NodeId.ID_LENGTH_BYTES + 6;
-        ByteBuffer buffer = ByteBuffer.allocate(contacts.size() * contactSize);
+        // Preserve the IPv4-only wire format. A leading 0xff and version mark mixed lists.
+        boolean wide = !contacts.isEmpty() && (contacts.stream().anyMatch(c -> c.getIp().getAddress().length != 4)
+                || (contacts.getFirst().getNodeId().getBytes()[0] == -1 && contacts.getFirst().getNodeId().getBytes()[1] == 2));
+        var buffer = new java.io.ByteArrayOutputStream();
+        if (wide) { buffer.write(255); buffer.write(2); }
         for (DhtContact contact : contacts) {
-            buffer.put(contact.toBytes());
+            byte[] bytes = contact.toBytes();
+            if (wide) buffer.write(bytes.length);
+            buffer.writeBytes(bytes);
         }
-        return buffer.array();
+        return buffer.toByteArray();
     }
 
     private static List<DhtContact> decodeContacts(byte[] data) {
-        List<DhtContact> contacts = new ArrayList<>();
-        int contactSize = NodeId.ID_LENGTH_BYTES + 6;
-        for (int offset = 0; offset + contactSize <= data.length; offset += contactSize) {
-            contacts.add(DhtContact.fromBytes(data, offset));
+        var result = new ArrayList<DhtContact>();
+        boolean wide = data.length >= 2 && data[0] == -1 && data[1] == 2;
+        for (int pos = wide ? 2 : 0; pos < data.length;) {
+            int length = wide ? data[pos++] & 255 : NodeId.ID_LENGTH_BYTES + 6;
+            if ((length != 26 && length != 38) || pos + length > data.length)
+                throw new DhtException("Invalid contact length");
+            result.add(DhtContact.fromBytes(java.util.Arrays.copyOfRange(data, pos, pos + length), 0));
+            pos += length;
         }
-        return contacts;
+        return result;
     }
 
     @Override

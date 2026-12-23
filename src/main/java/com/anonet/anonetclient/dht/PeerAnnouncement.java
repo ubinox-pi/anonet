@@ -98,6 +98,19 @@ public final class PeerAnnouncement {
         return System.currentTimeMillis() - timestamp > maxAgeMs;
     }
 
+    public boolean validIdentity() {
+        long now = System.currentTimeMillis();
+        try {
+            if (timestamp > now + 120_000L || timestamp < now - 600_000L ||
+                    portCandidates.size() > MAX_PORT_CANDIDATES ||
+                    portCandidates.stream().anyMatch(p -> p < 1 || p > 65535)) return false;
+            var id = com.anonet.anonetclient.identity.AnonetId.parseWithKeys(username, fingerprint, getPublicKey());
+            return id.getFullUsername().equals(username) && id.fingerprint().equals(fingerprint) && verify();
+        } catch (RuntimeException ex) {
+            return false;
+        }
+    }
+
     public boolean verify() {
         try {
             byte[] dataToVerify = buildSignableData(username, fingerprint, publicKeyBytes, portCandidates, timestamp);
@@ -173,6 +186,7 @@ public final class PeerAnnouncement {
         int sigLen = buffer.getShort() & 0xFFFF;
         byte[] signature = new byte[sigLen];
         buffer.get(signature);
+        if (buffer.hasRemaining()) throw new IllegalArgumentException("Trailing announcement data");
 
         return new PeerAnnouncement(username, fingerprint, publicKeyBytes, portCandidates, timestamp, signature);
     }

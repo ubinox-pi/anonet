@@ -3,6 +3,8 @@ module com.anonet.anonetclient {
     requires javafx.graphics;
     requires javafx.base;
     requires java.net.http;
+    requires com.google.gson;
+    requires java.desktop;
 
     exports com.anonet.anonetclient;
     exports com.anonet.anonetclient.crypto;

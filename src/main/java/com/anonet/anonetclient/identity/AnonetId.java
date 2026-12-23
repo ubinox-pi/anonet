@@ -32,14 +32,27 @@ public record AnonetId(Username username, String fingerprint, PublicKey publicKe
         if (username == null) {
             throw new IllegalArgumentException("Username cannot be null");
         }
-        if (fingerprint == null || fingerprint.isBlank()) {
-            throw new IllegalArgumentException("Fingerprint cannot be null or blank");
+        if ((fingerprint == null) != (publicKey == null))
+            throw new IllegalArgumentException("Both fingerprint and key are required.");
+        if (publicKey != null) {
+            fingerprint = normalize(fingerprint);
+            if (!fingerprint.equals(fingerprintOf(publicKey)) ||
+                    !Username.fromFingerprint(username.displayName(), fingerprint).equals(username))
+                throw new IllegalArgumentException("Contact key and ID do not match.");
         }
-        if (publicKey == null) {
-            throw new IllegalArgumentException("Public key cannot be null");
-        }
-        if (!username.discriminator().equals(fingerprint.replaceAll("[^A-F0-9]", "").substring(0, 8))) {
-            throw new IllegalArgumentException("Username discriminator must match fingerprint prefix");
+    }
+
+    public static String normalize(String value) {
+        String canonical = value.replace(":", "").toLowerCase(java.util.Locale.ROOT);
+        if (!canonical.matches("[a-f0-9]{64}")) throw new IllegalArgumentException("Invalid fingerprint.");
+        return canonical;
+    }
+
+    public static String fingerprintOf(PublicKey key) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(key.getEncoded()));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
     }
 
@@ -49,17 +62,9 @@ public record AnonetId(Username username, String fingerprint, PublicKey publicKe
     }
 
     public static AnonetId parse(String anonetIdString) {
-        if (anonetIdString == null || !anonetIdString.startsWith(PREFIX)) {
-            throw new IllegalArgumentException("Invalid ANONET ID format");
-        }
-
-        String usernameString = anonetIdString.substring(PREFIX.length());
-        if (!ANONET_ID_PATTERN.matcher(anonetIdString).matches()) {
-            throw new IllegalArgumentException("Invalid ANONET ID format");
-        }
-
-        Username username = Username.parse(usernameString);
-        return new AnonetId(username, "", null);
+        if (anonetIdString == null) throw new IllegalArgumentException("Missing ID");
+        String value = anonetIdString.trim().replaceFirst("(?i)^anonet:(?://add/)?", "");
+        return new AnonetId(Username.parse(value), null, null);
     }
 
     public static AnonetId parseWithKeys(String anonetIdString, String fingerprint, PublicKey publicKey) {

@@ -20,134 +20,221 @@
 package com.anonet.anonetclient.transfer;
 
 import com.anonet.anonetclient.identity.LocalIdentity;
-import com.anonet.anonetclient.lan.LanPeer;
-import com.anonet.anonetclient.logging.AnonetLogger;
+import com.anonet.anonetclient.logging.AppEvent;
+import com.anonet.anonetclient.relay.RelayPool;
 import com.anonet.anonetclient.security.RateLimiter;
-
-import java.io.File;
-import java.io.IOException;
-import java.nio.file.Path;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
+import java.io.*;
+import java.net.*;
+import java.nio.file.*;
+import java.util.Set;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
-import java.util.function.Function;
+import static com.anonet.anonetclient.transfer.TransferProtocol.*;
 
-public final class FileTransferService {
+/** Owns the listening socket, live streams and the per-transfer lifecycle. */
+public final class FileTransferService implements AutoCloseable {
+    public enum Route { LOCAL, INTERNET }
+    public enum State { CONNECTING, OFFER, TRANSFERRING, COMPLETE, FAILED, CANCELED }
+    @FunctionalInterface public interface Consent { Path ask(Job job) throws Exception; }
 
-    private static final AnonetLogger LOG = AnonetLogger.get(FileTransferService.class);
+    public static final class Job {
+        public final Route route;
+        public final boolean received;
+        public volatile String peer;
+        public volatile String relay;
+        public volatile String pinnedRelay;
+        public volatile String filename;
+        public volatile long size;
+        public volatile long bytes;
+        public volatile Path file;
+        public volatile String error;
+        public volatile State state = State.CONNECTING;
+        public final long started = System.currentTimeMillis();
+        private volatile Socket socket;
+        private volatile Thread thread;
+        private volatile boolean canceled;
+        private volatile long lastUpdate;
 
-    private final LocalIdentity localIdentity;
-    private final Path downloadDirectory;
-    private final ExecutorService executorService;
-    private LanFileReceiver receiver;
-    private volatile boolean receiverRunning;
-    private Function<String, Boolean> trustChecker;
-    private RateLimiter receiverRateLimiter;
+        private Job(Route route, boolean received) { this.route = route; this.received = received; }
 
-    public FileTransferService(LocalIdentity localIdentity, Path downloadDirectory) {
-        this.localIdentity = localIdentity;
-        this.downloadDirectory = downloadDirectory;
-        this.executorService = Executors.newCachedThreadPool(r -> {
-            Thread thread = new Thread(r, "FileTransfer");
-            thread.setDaemon(true);
-            return thread;
+        public void cancel() {
+            canceled = true;
+            closeSocket(socket);
+            if (thread != null) thread.interrupt();
+        }
+        public boolean active() { return state == State.CONNECTING || state == State.OFFER || state == State.TRANSFERRING; }
+    }
+
+    private final LocalIdentity me;
+    private final Set<Job> active = ConcurrentHashMap.newKeySet();
+    private final Consumer<Job> updates;
+    private final Consent consent;
+    private final Semaphore capacity;
+    private final RateLimiter limit = new RateLimiter(10, 2);
+    private final KnownPeersStore sightings;
+    private final AtomicBoolean stopped = new AtomicBoolean();
+    private ServerSocket listener;
+
+    public FileTransferService(LocalIdentity me, int max, Path profile, Consumer<Job> updates, Consent consent) {
+        this.me = me;
+        this.capacity = new Semaphore(max);
+        this.updates = updates;
+        this.consent = consent;
+        this.sightings = new KnownPeersStore(profile);
+    }
+
+    public int listen() throws IOException {
+        for (int i = 0; i <= 5; i++) {
+            try { listener = new ServerSocket(TRANSFER_PORT + i); break; }
+            catch (BindException busy) { if (i == 5) throw busy; }
+        }
+        Thread.startVirtualThread(() -> {
+            while (!stopped.get()) {
+                try {
+                    Socket socket = listener.accept();
+                    if (limit.tryAcquire(socket.getInetAddress())) incoming(socket, Route.LOCAL);
+                    else closeSocket(socket);
+                } catch (IOException e) {
+                    if (stopped.get() || listener.isClosed()) break;
+                }
+            }
         });
-        this.receiverRunning = false;
+        return listener.getLocalPort();
     }
 
-    public void setTrustChecker(Function<String, Boolean> trustChecker) {
-        this.trustChecker = trustChecker;
+    public boolean active() { return !active.isEmpty(); }
+    public boolean seen(String peer) { return sightings.isKnown(peer); }
+
+    public void incoming(Socket socket, Route route) {
+        incoming(socket,route,null);
     }
 
-    public void setReceiverRateLimiter(RateLimiter rateLimiter) {
-        this.receiverRateLimiter = rateLimiter;
+    public void incoming(Socket socket, Route route, String relay) {
+        var job = new Job(route, true);
+        job.relay = relay;
+        job.socket = socket;
+        submit(job, () -> socket);
     }
 
-    public int getReceiverPort() {
-        return receiver != null ? receiver.getActualPort() : TransferProtocol.TRANSFER_PORT;
+    public void send(Route route, Callable<Socket> connect, String fingerprint, Path path) {
+        submit(outgoing(route,fingerprint,path),connect);
     }
 
-    public void startReceiver(Consumer<TransferProgress> progressCallback, Consumer<File> fileReceivedCallback) {
-        if (receiverRunning) {
+    public void sendViaRelay(RelayPool relays, String pinned, String fingerprint, Path path) {
+        var job = outgoing(Route.INTERNET,fingerprint,path);
+        job.pinnedRelay = pinned;
+        job.relay = pinned;
+        submit(job, () -> {
+            var link = relays.connect(fingerprint,pinned);
+            job.relay = link.address();
+            return link.socket();
+        });
+    }
+
+    private Job outgoing(Route route, String fingerprint, Path path) {
+        var job = new Job(route, false);
+        job.peer = fingerprint;
+        job.filename = path.getFileName().toString();
+        job.size = path.toFile().length();
+        job.file = path;
+        return job;
+    }
+
+    public static Socket direct(InetSocketAddress address) throws IOException {
+        Socket socket = new Socket();
+        try {
+            socket.connect(address, CONNECT_TIMEOUT_MS);
+            return socket;
+        } catch (IOException e) {
+            closeSocket(socket);
+            throw e;
+        }
+    }
+
+    private void submit(Job job, Callable<Socket> connect) {
+        if (stopped.get() || !capacity.tryAcquire()) {
+            closeSocket(job.socket);
+            if (!stopped.get()) AppEvent.BUSY.record();
+            if (!job.received) {
+                job.state = State.FAILED;
+                job.error = "Transfer limit reached. Retry when another transfer finishes.";
+                updates.accept(job);
+            }
             return;
         }
-
-        receiver = new LanFileReceiver(localIdentity, TransferProtocol.TRANSFER_PORT, downloadDirectory.toFile());
-        receiver.setProgressCallback(progressCallback);
-        receiver.setFileReceivedCallback(fileReceivedCallback);
-        if (trustChecker != null) {
-            receiver.setTrustChecker(trustChecker);
+        active.add(job);
+        if (!job.received) {
+            (job.route == Route.LOCAL ? AppEvent.SEND_LOCAL : AppEvent.SEND_INTERNET).record();
+            updates.accept(job);
         }
-        if (receiverRateLimiter != null) {
-            receiver.setRateLimiter(receiverRateLimiter);
-        }
-
-        executorService.submit(() -> {
+        Thread.startVirtualThread(() -> {
+            job.thread = Thread.currentThread();
             try {
-                receiver.startListening();
-                receiverRunning = true;
-                LOG.info("File receiver started on port %d", TransferProtocol.TRANSFER_PORT);
-                while (receiverRunning && receiver.isRunning()) {
-                    try {
-                        receiver.acceptAndReceive();
-                    } catch (FileTransferException e) {
-                        if (receiverRunning) {
-                            LOG.error("Transfer error: %s", e.getMessage());
-                        }
-                    }
+                if (stopped.get() || job.canceled) throw new InterruptedException();
+                job.socket = connect.call();
+                if (stopped.get() || job.canceled) throw new InterruptedException();
+                job.socket.setSoTimeout(SOCKET_TIMEOUT_MS);
+                if (job.received) {
+                    job.file = LanFileReceiver.receive(job.socket, me, (peer, metadata) -> {
+                        job.peer = peer;
+                        job.filename = metadata.getFileName();
+                        job.size = metadata.getFileSize();
+                        job.state = State.OFFER;
+                        (job.route == Route.LOCAL ? AppEvent.REQUEST_LOCAL : AppEvent.REQUEST_RELAY).record();
+                        updates.accept(job);
+                        Path result = consent.ask(job);
+                        if (stopped.get() || job.canceled) return null;
+                        if (result != null) AppEvent.ACCEPTED.record();
+                        return result;
+                    }, bytes -> progress(job, bytes));
+                    sightings.addPeer(job.peer);
+                } else {
+                    LanFileSender.send(job.socket, me, job.peer, job.file, bytes -> progress(job, bytes));
                 }
-            } catch (IOException e) {
-                LOG.error("Failed to start receiver", e);
+                job.state = State.COMPLETE;
+                (job.received ? AppEvent.RECEIVED : AppEvent.SENT).record();
+            } catch (Exception error) {
+                (job.canceled ? AppEvent.CANCELLED : failureEvent(job.received,error)).record();
+                job.state = job.canceled ? State.CANCELED : State.FAILED;
+                job.error = error instanceof SocketTimeoutException ? "Peer timed out"
+                        : error instanceof IOException && error.getMessage() != null ? error.getMessage()
+                        : "Unable to verify or complete this transfer";
+            } finally {
+                closeSocket(job.socket);
+                active.remove(job);
+                capacity.release();
+                job.thread = null;
+                if (!stopped.get() && job.filename != null) updates.accept(job);
             }
         });
     }
 
-    public void stopReceiver() {
-        receiverRunning = false;
-        if (receiver != null) {
-            receiver.stop();
+    static AppEvent failureEvent(boolean received, Exception error) {
+        if (error instanceof SocketTimeoutException || error instanceof TimeoutException) return AppEvent.TIMEOUT;
+        if (error instanceof AccessDeniedException) return AppEvent.ACCESS_DENIED;
+        if (error instanceof TransferProblem problem) return problem.event();
+        return received ? AppEvent.RECEIVE_FAILED : AppEvent.SEND_FAILED;
+    }
+
+    private void progress(Job job, long bytes) {
+        job.bytes = bytes;
+        job.state = State.TRANSFERRING;
+        long now = System.nanoTime();
+        if (now - job.lastUpdate > 125_000_000L) {
+            job.lastUpdate = now;
+            updates.accept(job);
         }
     }
 
-    public void sendFile(LanPeer peer, File file, Consumer<TransferProgress> progressCallback, Runnable onComplete, Consumer<String> onError) {
-        executorService.submit(() -> {
-            LanFileSender sender = new LanFileSender(
-                    localIdentity,
-                    peer.getIpAddress(),
-                    TransferProtocol.TRANSFER_PORT,
-                    file
-            );
-            sender.setProgressCallback(progressCallback);
-
-            try {
-                sender.send();
-                if (onComplete != null) {
-                    onComplete.run();
-                }
-            } catch (FileTransferException e) {
-                if (onError != null) {
-                    onError.accept(e.getMessage());
-                }
-            }
-        });
+    private static void closeSocket(Socket socket) {
+        if (socket != null) try { socket.close(); } catch (IOException ignored) {}
     }
 
-    public void shutdown() {
-        stopReceiver();
-        executorService.shutdown();
-        try {
-            executorService.awaitTermination(5, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
-    public boolean isReceiverRunning() {
-        return receiverRunning;
-    }
-
-    public Path getDownloadDirectory() {
-        return downloadDirectory;
+    @Override public void close() {
+        stopped.set(true);
+        if (listener != null) try { listener.close(); } catch (IOException ignored) {}
+        active.forEach(Job::cancel);
+        limit.shutdown();
     }
 }

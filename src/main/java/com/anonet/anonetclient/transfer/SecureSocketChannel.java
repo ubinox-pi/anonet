@@ -45,7 +45,10 @@ public final class SecureSocketChannel implements AutoCloseable {
     }
 
     public void sendMessage(byte messageType, byte[] payload) throws IOException {
-        SecureChannel.EncryptedMessage encrypted = secureChannel.encrypt(payload);
+        byte[] frame = new byte[payload.length + 1];
+        frame[0] = messageType;
+        System.arraycopy(payload, 0, frame, 1, payload.length);
+        SecureChannel.EncryptedMessage encrypted = secureChannel.encrypt(frame);
         byte[] encryptedBytes = encrypted.toBytes();
 
         outputStream.writeByte(messageType);
@@ -66,7 +69,8 @@ public final class SecureSocketChannel implements AutoCloseable {
         SecureChannel.EncryptedMessage encrypted = SecureChannel.EncryptedMessage.fromBytes(encryptedBytes);
         byte[] decrypted = secureChannel.decrypt(encrypted);
 
-        return new ReceivedMessage(messageType, decrypted);
+        if (decrypted.length == 0 || decrypted[0] != messageType) throw new IOException("Invalid frame type");
+        return new ReceivedMessage(messageType, java.util.Arrays.copyOfRange(decrypted, 1, decrypted.length));
     }
 
     public void sendRaw(byte[] data) throws IOException {

@@ -44,11 +44,11 @@ jobs:
       - name: Build shaded JAR
         if: runner.os == 'Windows'
         shell: pwsh
-        run: .\mvnw.cmd -B -DskipTests package
+        run: .\mvnw.cmd -B clean package
 
       - name: Build shaded JAR
         if: runner.os != 'Windows'
-        run: ./mvnw -B -DskipTests package
+        run: ./mvnw -B clean package
 
       - name: Package Windows app-image
         if: runner.os == 'Windows'
@@ -59,17 +59,20 @@ jobs:
           $jar = Get-ChildItem "target\anonet-client-*.jar" | Where-Object { $_.Name -notlike "original-*" } | Select-Object -First 1
           if ($null -eq $jar) { throw "Packaged jar not found." }
           New-Item -ItemType Directory -Force -Path dist\windows | Out-Null
+          New-Item -ItemType Directory -Path dist/stage | Out-Null
+          Copy-Item -LiteralPath $jar.FullName -Destination dist/stage
           jpackage `
             --type app-image `
             --name ANONET `
             --dest dist\windows `
-            --input target `
+            --input dist/stage `
             --main-jar $jar.Name `
             --main-class com.anonet.anonetclient.Launcher `
             --app-version $version `
             --vendor ANONET `
-            --description "Anonymous peer-to-peer encrypted file transfer" `
+            --description "Encrypted local and internet file transfers" `
             --icon src\main\resources\anonet.ico
+          if ($LASTEXITCODE -ne 0) { throw "Packaging failed" }
           Compress-Archive -Path dist\windows\ANONET -DestinationPath dist\windows\${{ matrix.asset_name }} -Force
 
       - name: Package macOS app-image
@@ -78,17 +81,20 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           jar="$(find target -maxdepth 1 -type f -name 'anonet-client-*.jar' ! -name 'original-*' | head -n 1)"
           test -n "$jar"
+          mkdir -p dist/stage
+          cp "$jar" dist/stage/
+          java -jar "$jar" --check
           mkdir -p dist/macos
           jpackage \
             --type app-image \
             --name ANONET \
             --dest dist/macos \
-            --input target \
+            --input dist/stage \
             --main-jar "$(basename "$jar")" \
             --main-class com.anonet.anonetclient.Launcher \
             --app-version "$version" \
             --vendor ANONET \
-            --description "Anonymous peer-to-peer encrypted file transfer"
+            --description "Encrypted local and internet file transfers"
           ditto -c -k --sequesterRsrc --keepParent dist/macos/ANONET.app dist/macos/${{ matrix.asset_name }}
 
       - name: Package Linux app-image
@@ -97,19 +103,32 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           jar="$(find target -maxdepth 1 -type f -name 'anonet-client-*.jar' ! -name 'original-*' | head -n 1)"
           test -n "$jar"
+          mkdir -p dist/stage
+          cp "$jar" dist/stage/
+          java -jar "$jar" --check
+          sh scripts/test-network.sh
+          sh scripts/build-relay.sh
           mkdir -p dist/linux
           jpackage \
             --type app-image \
             --name ANONET \
             --dest dist/linux \
-            --input target \
+            --input dist/stage \
             --main-jar "$(basename "$jar")" \
             --main-class com.anonet.anonetclient.Launcher \
             --app-version "$version" \
             --vendor ANONET \
-            --description "Anonymous peer-to-peer encrypted file transfer" \
+            --description "Encrypted local and internet file transfers" \
             --icon src/main/resources/anonet-256.png
           tar -C dist/linux -czf dist/linux/${{ matrix.asset_name }} ANONET
+
+      - name: Upload standalone relay
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: anonet-relay
+          path: target/anonet-relay.jar
+          if-no-files-found: error
 
       - name: Upload packaged asset
         uses: actions/upload-artifact@v4

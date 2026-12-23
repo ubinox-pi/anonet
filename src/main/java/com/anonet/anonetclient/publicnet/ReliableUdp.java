@@ -19,364 +19,164 @@
 
 package com.anonet.anonetclient.publicnet;
 
-import com.anonet.anonetclient.logging.AnonetLogger;
-
-import java.io.IOException;
-import java.net.DatagramPacket;
-import java.net.DatagramSocket;
-import java.net.InetSocketAddress;
-import java.net.SocketTimeoutException;
+import java.io.*;
+import java.net.*;
 import java.nio.ByteBuffer;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.*;
 import java.util.function.Consumer;
 
-public final class ReliableUdp {
+/**
+ * Experimental datagram transport. One receive loop owns the socket after
+ * setup. An ACK is only for a single ordered fragment, never for the file.
+ */
+public final class ReliableUdp implements Closeable {
+    private static final int MAGIC = 0x414e5502, HEADER = 17, PART = 1100, MAX = 262144;
+    private static final byte OPEN = 1, ACK = 2, DATA = 3, FIN = 4;
+    interface Port {
+        void send(DatagramPacket packet) throws IOException;
+        void receive(DatagramPacket packet) throws IOException;
+        void setSoTimeout(int millis) throws SocketException;
+        boolean isClosed();
+        int getLocalPort();
+        void close();
+    }
+    record SocketPort(DatagramSocket socket) implements Port {
+        public void send(DatagramPacket p) throws IOException { socket.send(p); }
+        public void receive(DatagramPacket p) throws IOException { socket.receive(p); }
+        public void setSoTimeout(int millis) throws SocketException { socket.setSoTimeout(millis); }
+        public boolean isClosed() { return socket.isClosed(); }
+        public int getLocalPort() { return socket.getLocalPort(); }
+        public void close() { socket.close(); }
+    }
+    private final Port socket;
+    private final InetSocketAddress remote;
+    private final Object writer = new Object();
+    private volatile Consumer<byte[]> consumer = ignored -> {};
+    private volatile Consumer<String> status = ignored -> {};
+    private volatile boolean connected;
+    private volatile CompletableFuture<Void> pending;
+    private volatile long sent;
+    private long expected = 1;
+    private ByteBuffer message;
 
-    private static final AnonetLogger LOG = AnonetLogger.get(ReliableUdp.class);
-
-    public static final int FLAG_SYN = 0x01;
-    public static final int FLAG_ACK = 0x02;
-    public static final int FLAG_FIN = 0x04;
-    public static final int FLAG_DATA = 0x08;
-    public static final int FLAG_RST = 0x10;
-
-    public static final int HEADER_SIZE = 11;
-    public static final int MAX_PAYLOAD_SIZE = 1400 - HEADER_SIZE;
-    public static final int DEFAULT_WINDOW_SIZE = 32;
-    public static final int INITIAL_TIMEOUT_MS = 200;
-    public static final int MAX_TIMEOUT_MS = 5000;
-    public static final int MAX_RETRIES = 10;
-
-    private final DatagramSocket socket;
-    private final InetSocketAddress remoteAddress;
-    private final AtomicInteger sendSequence;
-    private final AtomicInteger receiveSequence;
-    private final AtomicInteger sendWindow;
-    private final Map<Integer, UnackedPacket> unackedPackets;
-    private final AtomicBoolean connected;
-    private final AtomicBoolean closed;
-    private Consumer<byte[]> dataCallback;
-    private Consumer<String> statusCallback;
-    private int currentTimeout;
-
-    public ReliableUdp(DatagramSocket socket, InetSocketAddress remoteAddress) {
+    public ReliableUdp(DatagramSocket socket, InetSocketAddress remote) {
+        this(new SocketPort(socket),remote);
+    }
+    ReliableUdp(Port socket, InetSocketAddress remote) {
         this.socket = socket;
-        this.remoteAddress = remoteAddress;
-        this.sendSequence = new AtomicInteger(0);
-        this.receiveSequence = new AtomicInteger(0);
-        this.sendWindow = new AtomicInteger(DEFAULT_WINDOW_SIZE);
-        this.unackedPackets = new ConcurrentHashMap<>();
-        this.connected = new AtomicBoolean(false);
-        this.closed = new AtomicBoolean(false);
-        this.currentTimeout = INITIAL_TIMEOUT_MS;
+        this.remote = remote;
     }
+    public void setDataCallback(Consumer<byte[]> value) { consumer = value; }
+    public void setStatusCallback(Consumer<String> value) { status = value; }
+    public boolean isConnected() { return connected && !socket.isClosed(); }
 
-    public void setDataCallback(Consumer<byte[]> callback) {
-        this.dataCallback = callback;
+    private void write(byte kind, long seq, int total, byte[] buffer, int offset, int count) throws IOException {
+        byte[] packet = ByteBuffer.allocate(HEADER + count).putInt(MAGIC).put(kind).putLong(seq)
+                .putInt(total).put(buffer,offset,count).array();
+        socket.send(new DatagramPacket(packet,packet.length,remote));
     }
-
-    public void setStatusCallback(Consumer<String> callback) {
-        this.statusCallback = callback;
+    private void control(byte kind,long seq) throws IOException {
+        write(kind,seq,0,new byte[0],0,0);
     }
-
-    public boolean connect() throws IOException {
-        sendPacket(FLAG_SYN, new byte[0]);
-
-        byte[] buffer = new byte[HEADER_SIZE];
-        DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
-
-        int retries = 0;
-        while (retries < MAX_RETRIES) {
+    private ByteBuffer read() throws IOException {
+        byte[] data = new byte[HEADER + PART + 1];
+        var packet = new DatagramPacket(data,data.length);
+        socket.receive(packet);
+        if (!remote.equals(packet.getSocketAddress()) || packet.getLength() < HEADER
+                || packet.getLength() > HEADER + PART) return null;
+        var buffer = ByteBuffer.wrap(data,0,packet.getLength());
+        return buffer.getInt() == MAGIC ? buffer : null;
+    }
+    public boolean connect() throws IOException { return establish(true); }
+    public boolean accept() throws IOException { return establish(false); }
+    private synchronized boolean establish(boolean initiate) throws IOException {
+        if (connected) throw new IOException("UDP channel already connected");
+        socket.setSoTimeout(500);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (System.nanoTime() < deadline) {
+            if (initiate) control(OPEN,0);
             try {
-                socket.setSoTimeout(currentTimeout);
-                socket.receive(packet);
-
-                RudpPacket response = parsePacket(packet.getData(), packet.getLength());
-                if ((response.flags & FLAG_SYN) != 0 && (response.flags & FLAG_ACK) != 0) {
-                    sendPacket(FLAG_ACK, new byte[0]);
-                    connected.set(true);
-                    LOG.info("RUDP connection established to %s", remoteAddress);
-                    notifyStatus("Connection established");
+                var b = read();
+                if (b == null) continue;
+                byte kind = b.get();
+                if (b.getLong() != 0) continue;
+                if (kind == OPEN) control(ACK,0);
+                if (kind == OPEN || (initiate && kind == ACK)) {
+                    connected = true;
                     return true;
                 }
-            } catch (SocketTimeoutException e) {
-                retries++;
-                currentTimeout = Math.min(currentTimeout * 2, MAX_TIMEOUT_MS);
-                sendPacket(FLAG_SYN, new byte[0]);
-            }
+            } catch (SocketTimeoutException retry) { /* wait for the next OPEN */ }
         }
-
-        notifyStatus("Connection failed after " + MAX_RETRIES + " retries");
-        LOG.warn("RUDP connection failed after %d retries to %s", MAX_RETRIES, remoteAddress);
         return false;
     }
-
-    public boolean accept() throws IOException {
-        byte[] buffer = new byte[HEADER_SIZE + MAX_PAYLOAD_SIZE];
-        DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
-
-        socket.setSoTimeout(30000);
-        socket.receive(packet);
-
-        RudpPacket synPacket = parsePacket(packet.getData(), packet.getLength());
-        if ((synPacket.flags & FLAG_SYN) != 0) {
-            sendPacket(FLAG_SYN | FLAG_ACK, new byte[0]);
-
-            socket.setSoTimeout(currentTimeout);
-            socket.receive(packet);
-
-            RudpPacket ackPacket = parsePacket(packet.getData(), packet.getLength());
-            if ((ackPacket.flags & FLAG_ACK) != 0) {
-                connected.set(true);
-                notifyStatus("Connection accepted");
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    public void send(byte[] data) throws IOException {
-        if (!connected.get() || closed.get()) {
-            throw new IOException("Not connected");
-        }
-
-        int offset = 0;
-        while (offset < data.length) {
-            while (unackedPackets.size() >= sendWindow.get()) {
-                processAcks();
-            }
-
-            int chunkSize = Math.min(MAX_PAYLOAD_SIZE, data.length - offset);
-            byte[] chunk = new byte[chunkSize];
-            System.arraycopy(data, offset, chunk, 0, chunkSize);
-
-            int seq = sendSequence.getAndIncrement();
-            sendDataPacket(seq, chunk);
-
-            offset += chunkSize;
-        }
-    }
-
+    public void send(byte[] data) throws IOException { sendAndWait(data); }
     public void sendAndWait(byte[] data) throws IOException {
-        send(data);
-        waitForAllAcks();
+        if (data.length == 0 || data.length > MAX) throw new IOException("Invalid UDP message length");
+        synchronized (writer) {
+            for (int start = 0; start < data.length; start += PART) {
+                if (!isConnected()) throw new IOException("UDP channel closed");
+                int count = Math.min(PART,data.length-start);
+                long seq = ++sent;
+                var receipt = new CompletableFuture<Void>();
+                pending = receipt;
+                try {
+                    for (int attempt = 0; attempt < 8; attempt++) {
+                        write(DATA,seq,data.length,data,start,count);
+                        try {
+                            receipt.get(750,TimeUnit.MILLISECONDS);
+                            break;
+                        } catch (TimeoutException e) {
+                            if (attempt == 7) throw new SocketTimeoutException("Missing UDP acknowledgment");
+                        }
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    close();
+                    throw new InterruptedIOException();
+                } catch (ExecutionException | IOException e) {
+                    close();
+                    throw new IOException("UDP send failed",e);
+                } finally { pending = null; }
+            }
+        }
     }
 
-    public void close() throws IOException {
-        if (closed.getAndSet(true)) {
+    public synchronized void processIncoming() throws IOException {
+        ByteBuffer packet;
+        try { packet = read(); } catch (SocketTimeoutException e) { return; }
+        if (packet == null) return;
+        byte kind = packet.get();
+        long seq = packet.getLong();
+        int total = packet.getInt();
+        if (kind == OPEN && seq == 0) { control(ACK,0); return; }
+        if (kind == FIN) { close(); return; }
+        if (kind == ACK) {
+            var ack = pending;
+            if (seq == sent && ack != null) ack.complete(null);
             return;
         }
-
-        waitForAllAcks();
-        sendPacket(FLAG_FIN, new byte[0]);
-
-        try {
-            byte[] buffer = new byte[HEADER_SIZE];
-            DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
-            socket.setSoTimeout(currentTimeout);
-            socket.receive(packet);
-
-            RudpPacket response = parsePacket(packet.getData(), packet.getLength());
-            if ((response.flags & FLAG_FIN) != 0 && (response.flags & FLAG_ACK) != 0) {
-                notifyStatus("Connection closed gracefully");
-            }
-        } catch (SocketTimeoutException e) {
-            notifyStatus("Close timeout, connection terminated");
+        if (kind != DATA || total < 1 || total > MAX) return;
+        if (seq < expected) { control(ACK,seq); return; }
+        if (seq != expected) return;
+        if (message == null) message = ByteBuffer.allocate(total);
+        if (message.capacity() != total || packet.remaining() != Math.min(PART,message.remaining()))
+            throw new IOException("Inconsistent UDP fragments");
+        message.put(packet);
+        if (!message.hasRemaining()) {
+            consumer.accept(message.array());
+            message = null;
         }
-
-        connected.set(false);
+        expected++;
+        control(ACK,seq);
     }
 
-    public void processIncoming() throws IOException {
-        byte[] buffer = new byte[HEADER_SIZE + MAX_PAYLOAD_SIZE];
-        DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
-
-        try {
-            socket.setSoTimeout(100);
-            socket.receive(packet);
-            handlePacket(packet.getData(), packet.getLength());
-        } catch (SocketTimeoutException e) {
-            checkRetransmissions();
-        }
-    }
-
-    public boolean isConnected() {
-        return connected.get() && !closed.get();
-    }
-
-    private void handlePacket(byte[] data, int length) throws IOException {
-        RudpPacket packet = parsePacket(data, length);
-
-        if ((packet.flags & FLAG_ACK) != 0) {
-            handleAck(packet.ack);
-        }
-
-        if ((packet.flags & FLAG_DATA) != 0) {
-            handleData(packet);
-        }
-
-        if ((packet.flags & FLAG_FIN) != 0) {
-            sendPacket(FLAG_FIN | FLAG_ACK, new byte[0]);
-            closed.set(true);
-            connected.set(false);
-            notifyStatus("Connection closed by peer");
-        }
-
-        if ((packet.flags & FLAG_RST) != 0) {
-            closed.set(true);
-            connected.set(false);
-            notifyStatus("Connection reset by peer");
-        }
-    }
-
-    private void handleAck(int ackNum) {
-        UnackedPacket removed = unackedPackets.remove(ackNum);
-        if (removed != null) {
-            long rtt = System.currentTimeMillis() - removed.sentTime;
-            currentTimeout = (int) Math.max(INITIAL_TIMEOUT_MS, Math.min(rtt * 2, MAX_TIMEOUT_MS));
-        }
-    }
-
-    private void handleData(RudpPacket packet) throws IOException {
-        int expectedSeq = receiveSequence.get();
-
-        if (packet.seq == expectedSeq) {
-            receiveSequence.incrementAndGet();
-            sendAck(packet.seq);
-
-            if (dataCallback != null && packet.payload.length > 0) {
-                dataCallback.accept(packet.payload);
-            }
-        } else if (packet.seq < expectedSeq) {
-            sendAck(packet.seq);
-        }
-    }
-
-    private void sendDataPacket(int seq, byte[] payload) throws IOException {
-        byte[] packetData = buildPacket(seq, receiveSequence.get(), FLAG_DATA, sendWindow.get(), payload);
-        DatagramPacket packet = new DatagramPacket(packetData, packetData.length, remoteAddress);
-        socket.send(packet);
-
-        unackedPackets.put(seq, new UnackedPacket(packetData, System.currentTimeMillis(), 0));
-    }
-
-    private void sendPacket(int flags, byte[] payload) throws IOException {
-        byte[] packetData = buildPacket(sendSequence.get(), receiveSequence.get(), flags, sendWindow.get(), payload);
-        DatagramPacket packet = new DatagramPacket(packetData, packetData.length, remoteAddress);
-        socket.send(packet);
-    }
-
-    private void sendAck(int ackSeq) throws IOException {
-        byte[] packetData = buildPacket(sendSequence.get(), ackSeq, FLAG_ACK, sendWindow.get(), new byte[0]);
-        DatagramPacket packet = new DatagramPacket(packetData, packetData.length, remoteAddress);
-        socket.send(packet);
-    }
-
-    private void processAcks() throws IOException {
-        byte[] buffer = new byte[HEADER_SIZE];
-        DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
-
-        try {
-            socket.setSoTimeout(50);
-            socket.receive(packet);
-            RudpPacket response = parsePacket(packet.getData(), packet.getLength());
-            if ((response.flags & FLAG_ACK) != 0) {
-                handleAck(response.ack);
-            }
-        } catch (SocketTimeoutException e) {
-            checkRetransmissions();
-        }
-    }
-
-    private void waitForAllAcks() throws IOException {
-        long startTime = System.currentTimeMillis();
-        while (!unackedPackets.isEmpty() && System.currentTimeMillis() - startTime < 30000) {
-            processAcks();
-        }
-    }
-
-    private void checkRetransmissions() throws IOException {
-        long now = System.currentTimeMillis();
-
-        for (Map.Entry<Integer, UnackedPacket> entry : unackedPackets.entrySet()) {
-            UnackedPacket unacked = entry.getValue();
-            int timeout = currentTimeout * (1 << unacked.retries);
-
-            if (now - unacked.sentTime > timeout) {
-                if (unacked.retries >= MAX_RETRIES) {
-                    unackedPackets.remove(entry.getKey());
-                    notifyStatus("Packet " + entry.getKey() + " dropped after max retries");
-                    LOG.warn("Packet %d dropped after %d retries", entry.getKey(), MAX_RETRIES);
-                } else {
-                    DatagramPacket packet = new DatagramPacket(unacked.data, unacked.data.length, remoteAddress);
-                    socket.send(packet);
-                    unacked.sentTime = now;
-                    unacked.retries++;
-                }
-            }
-        }
-    }
-
-    private byte[] buildPacket(int seq, int ack, int flags, int window, byte[] payload) {
-        ByteBuffer buffer = ByteBuffer.allocate(HEADER_SIZE + payload.length);
-        buffer.putInt(seq);
-        buffer.putInt(ack);
-        buffer.put((byte) flags);
-        buffer.putShort((short) window);
-        buffer.put(payload);
-        return buffer.array();
-    }
-
-    private RudpPacket parsePacket(byte[] data, int length) {
-        ByteBuffer buffer = ByteBuffer.wrap(data, 0, length);
-        int seq = buffer.getInt();
-        int ack = buffer.getInt();
-        int flags = buffer.get() & 0xFF;
-        int window = buffer.getShort() & 0xFFFF;
-
-        byte[] payload = new byte[length - HEADER_SIZE];
-        if (payload.length > 0) {
-            buffer.get(payload);
-        }
-
-        return new RudpPacket(seq, ack, flags, window, payload);
-    }
-
-    private void notifyStatus(String status) {
-        if (statusCallback != null) {
-            statusCallback.accept(status);
-        }
-    }
-
-    private static class RudpPacket {
-        final int seq;
-        final int ack;
-        final int flags;
-        final int window;
-        final byte[] payload;
-
-        RudpPacket(int seq, int ack, int flags, int window, byte[] payload) {
-            this.seq = seq;
-            this.ack = ack;
-            this.flags = flags;
-            this.window = window;
-            this.payload = payload;
-        }
-    }
-
-    private static class UnackedPacket {
-        final byte[] data;
-        long sentTime;
-        int retries;
-
-        UnackedPacket(byte[] data, long sentTime, int retries) {
-            this.data = data;
-            this.sentTime = sentTime;
-            this.retries = retries;
-        }
+    @Override public void close() {
+        boolean notify = connected;
+        connected = false;
+        var ack = pending;
+        if (ack != null) ack.completeExceptionally(new EOFException());
+        if (notify) try { control(FIN,0); } catch (IOException ignored) {}
+        socket.close();
+        if (notify) status.accept("UDP connection closed");
     }
 }

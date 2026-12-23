@@ -48,12 +48,16 @@ public final class DhtStorage {
         store(key, value, System.currentTimeMillis());
     }
 
-    public void store(NodeId key, byte[] value, long timestamp) {
+    public synchronized void store(NodeId key, byte[] value, long timestamp) {
+        if (value.length > 4096) return;
+        var existing = storage.get(key);
+        if (existing != null && existing.getTimestamp() > timestamp) return;
         if (storage.size() >= MAX_ENTRIES) {
             LOG.debug("Storage full (%d entries), evicting expired", storage.size());
             evictExpired();
         }
-        storage.put(key, new StoredValue(value, timestamp));
+        if (storage.size() >= MAX_ENTRIES && !storage.containsKey(key)) return;
+        storage.put(key, new StoredValue(value.clone(), timestamp));
     }
 
     public Optional<byte[]> get(NodeId key) {
@@ -62,7 +66,7 @@ public final class DhtStorage {
             return Optional.empty();
         }
         if (stored.isExpired(expiryMs)) {
-            storage.remove(key);
+            storage.remove(key, stored);
             return Optional.empty();
         }
         return Optional.of(stored.getValue());
@@ -74,7 +78,7 @@ public final class DhtStorage {
             return false;
         }
         if (stored.isExpired(expiryMs)) {
-            storage.remove(key);
+            storage.remove(key, stored);
             return false;
         }
         return true;
@@ -107,7 +111,7 @@ public final class DhtStorage {
         }
 
         byte[] getValue() {
-            return value;
+            return value.clone();
         }
 
         long getTimestamp() {

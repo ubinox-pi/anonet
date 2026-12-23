@@ -78,36 +78,35 @@ public final class NatTraversalService {
             Consumer<ConnectionState> stateCallback) {
 
         return CompletableFuture.supplyAsync(() -> {
-            LOG.info("========================================");
-            LOG.info("NAT TRAVERSAL: Connecting to peer %s", remoteEndpoint.getShortFingerprint());
-            LOG.info("Peer address: %s, ports: %s", remoteEndpoint.getPublicIpAddress(), remoteEndpoint.getPortCandidates());
-            LOG.info("========================================");
-            long connectionStartTime = System.currentTimeMillis();
-
+            ConnectionResult result;
             try {
-                ConnectionResult result = performConnection(remoteEndpoint, stateCallback::accept);
-                long elapsed = System.currentTimeMillis() - connectionStartTime;
-                if (result.success()) {
-                    LOG.info("NAT TRAVERSAL: SUCCESS in %dms to peer %s", elapsed, remoteEndpoint.getShortFingerprint());
-                } else {
-                    LOG.warn("NAT TRAVERSAL: FAILED in %dms to peer %s (reason: %s)",
-                            elapsed, remoteEndpoint.getShortFingerprint(), result.failureReason());
-                }
-                return result;
+                result = performConnection(remoteEndpoint,stateCallback::accept);
             } catch (PublicConnectionException e) {
-                long elapsed = System.currentTimeMillis() - connectionStartTime;
-                LOG.error("NAT TRAVERSAL: EXCEPTION in %dms: %s (reason: %s)", elapsed, e.getMessage(), e.getReason());
-                stateCallback.accept(mapFailureToState(e.getReason()));
-                return new ConnectionResult(false, null, null, e.getReason());
+                result = new ConnectionResult(false,null,null,e.getReason());
             } catch (Exception e) {
-                long elapsed = System.currentTimeMillis() - connectionStartTime;
-                LOG.error("NAT TRAVERSAL: UNEXPECTED ERROR in %dms", elapsed, e);
-                stateCallback.accept(ConnectionState.FAILED_NAT);
-                return new ConnectionResult(false, null, null,
-                        PublicConnectionException.FailureReason.NETWORK_ERROR);
+                result = new ConnectionResult(false,null,null,PublicConnectionException.FailureReason.NETWORK_ERROR);
             }
+            if (result.success()) return result;
+            closeSocket(activeSocket.getAndSet(null));
+            var manager = publicRelayManager;
+            if (result.failureReason() != PublicConnectionException.FailureReason.AUTHENTICATION_FAILED
+                    && manager != null && manager.hasRelays() && !Thread.currentThread().isInterrupted()) {
+                stateCallback.accept(ConnectionState.ATTEMPTING_RELAY);
+                var relay = manager.connectToPeerViaRelay(remoteEndpoint.getPublicKeyFingerprint());
+                if (relay.success()) {
+                    relaySocket.set(relay.socket());
+                    stateCallback.accept(ConnectionState.CONNECTED_VIA_RELAY);
+                    return new ConnectionResult(true,null,null,null,relay.socket());
+                }
+                stateCallback.accept(ConnectionState.FAILED_RELAY);
+                return new ConnectionResult(false,null,null,PublicConnectionException.FailureReason.PEER_UNREACHABLE);
+            }
+            stateCallback.accept(mapFailureToState(result.failureReason()));
+            return result;
         }, executor);
     }
+
+    private final AtomicReference<java.net.Socket> relaySocket = new AtomicReference<>();
 
     private ConnectionResult performConnection(
             PublicPeerEndpoint remoteEndpoint,
@@ -129,7 +128,6 @@ public final class NatTraversalService {
         if (stunResult.primaryAddress() == null) {
             LOG.error("STUN failed after %dms - cannot determine external address", stunElapsed);
             LOG.error("Possible causes: no internet, UDP blocked by firewall, all STUN servers down");
-            stateCallback.onStateChanged(ConnectionState.FAILED_NAT);
             closeSocket(socket);
             return new ConnectionResult(false, null, null,
                     PublicConnectionException.FailureReason.STUN_FAILED);
@@ -175,13 +173,6 @@ public final class NatTraversalService {
             }
             closeSocket(socket);
 
-            ConnectionResult relayResult = attemptRelayFallback(
-                    remoteEndpoint.getPublicKeyFingerprint(), stateCallback);
-            if (relayResult != null && relayResult.success()) {
-                return relayResult;
-            }
-
-            stateCallback.onStateChanged(relayResult != null ? ConnectionState.FAILED_RELAY : mapFailureToState(directFailReason));
             return new ConnectionResult(false, null, null, directFailReason);
         }
 
@@ -272,6 +263,8 @@ public final class NatTraversalService {
         }
 
         activeConnection.set(null);
+        var stream = relaySocket.getAndSet(null);
+        if (stream != null) try { stream.close(); } catch (java.io.IOException ignored) {}
     }
 
     public void disconnect() {
@@ -295,45 +288,6 @@ public final class NatTraversalService {
         }
     }
 
-    private ConnectionResult attemptRelayFallback(
-            String targetFingerprint,
-            UdpHolePuncher.ConnectionStateCallback stateCallback) {
-
-        if (publicRelayManager == null || !publicRelayManager.hasRelays()) {
-            LOG.warn("No public relay nodes configured - relay fallback unavailable");
-            return null;
-        }
-
-        LOG.info("========================================");
-        LOG.info("RELAY FALLBACK: Hole punch failed, trying %d public relay nodes",
-                publicRelayManager.getRelayNodes().size());
-        LOG.info("========================================");
-
-        stateCallback.onStateChanged(ConnectionState.ATTEMPTING_RELAY);
-
-        long relayStart = System.currentTimeMillis();
-        PublicRelayManager.RelayConnectionResult relayResult =
-                publicRelayManager.connectToPeerViaRelay(targetFingerprint);
-        long relayElapsed = System.currentTimeMillis() - relayStart;
-
-        if (relayResult.success()) {
-            LOG.info("========================================");
-            LOG.info("RELAY FALLBACK SUCCEEDED in %dms", relayElapsed);
-            LOG.info("  Relay: %s (ip=%s)", relayResult.relayUsed().displayAddress(),
-                    relayResult.relayUsed().resolvedIp());
-            LOG.info("  Session: %s", relayResult.client().getSession().getSessionId());
-            LOG.info("  Relays attempted: %d", relayResult.relaysAttempted());
-            LOG.info("========================================");
-
-            stateCallback.onStateChanged(ConnectionState.CONNECTED_VIA_RELAY);
-            return new ConnectionResult(true, null, null, null);
-        }
-
-        LOG.error("RELAY FALLBACK FAILED after %dms (%d relays tried): %s",
-                relayElapsed, relayResult.relaysAttempted(), relayResult.errorMessage());
-        return null;
-    }
-
     private ConnectionState mapFailureToState(PublicConnectionException.FailureReason reason) {
         return switch (reason) {
             case STUN_FAILED, HOLE_PUNCH_FAILED, SYMMETRIC_NAT, TIMEOUT, PEER_UNREACHABLE, NETWORK_ERROR ->
@@ -346,6 +300,16 @@ public final class NatTraversalService {
             boolean success,
             PublicConnectionAttempt connection,
             SessionKeys sessionKeys,
-            PublicConnectionException.FailureReason failureReason
-    ) {}
+            PublicConnectionException.FailureReason failureReason,
+            java.net.Socket relaySocket
+    ) {
+        public ConnectionResult(boolean success, PublicConnectionAttempt connection, SessionKeys keys,
+                                PublicConnectionException.FailureReason reason) {
+            this(success,connection,keys,reason,null);
+        }
+        public ConnectionResult {
+            if (success && (connection == null) == (relaySocket == null))
+                throw new IllegalArgumentException("A successful connection needs one usable transport");
+        }
+    }
 }

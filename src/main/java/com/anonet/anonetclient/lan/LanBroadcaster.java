@@ -45,6 +45,8 @@ public final class LanBroadcaster {
     private final ScheduledExecutorService scheduler;
     private DatagramSocket socket;
     private volatile int dhtPort;
+    private volatile java.util.function.Supplier<byte[]> advertisement;
+    public void advertise(java.util.function.Supplier<byte[]> value) { advertisement = value; }
 
     public LanBroadcaster(String fingerprint) {
         this.fingerprint = fingerprint;
@@ -84,12 +86,7 @@ public final class LanBroadcaster {
     public void stop() {
         if (running.compareAndSet(true, false)) {
             LOG.info("LAN broadcaster stopped");
-            scheduler.shutdown();
-            try {
-                scheduler.awaitTermination(1, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            scheduler.shutdownNow();
             if (socket != null && !socket.isClosed()) {
                 socket.close();
             }
@@ -101,7 +98,7 @@ public final class LanBroadcaster {
             return;
         }
 
-        byte[] messageData = LanDiscoveryProtocol.createDiscoveryMessage(fingerprint, dhtPort);
+        byte[] messageData = advertisement != null ? advertisement.get() : LanDiscoveryProtocol.createDiscoveryMessage(fingerprint, dhtPort);
         List<InetAddress> broadcastAddresses = getBroadcastAddresses();
 
         for (InetAddress broadcastAddress : broadcastAddresses) {
@@ -112,7 +109,10 @@ public final class LanBroadcaster {
                         broadcastAddress,
                         LanDiscoveryProtocol.DISCOVERY_PORT
                 );
-                socket.send(packet);
+                for (int offset = 0; offset < 10; offset++) {
+                    packet.setPort(LanDiscoveryProtocol.DISCOVERY_PORT + offset);
+                    socket.send(packet);
+                }
             } catch (IOException e) {
                 // Ignore broadcast failures on individual interfaces
             }

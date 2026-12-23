@@ -1,70 +1,24 @@
-# ANONET Privacy Policy
+# Anonet desktop and relay privacy
 
-Last updated: April 5, 2026
+Updated 23 December 2026.
 
-## Summary
+## Data on this computer
 
-ANONET is designed to minimize centralized data collection. The desktop application does not require an account, does not depend on a central cloud storage provider for file transfer, and is intended to keep identity secrets under the user's control.
+Anonet keeps settings, contact records, peer sightings and identity files under `~/.anonet`. The download folder is configurable. Transfer history is in memory for this session. The Logs view shows approved event descriptions, time, severity and component from a bounded in-memory session log. It omits raw exception messages, addresses, names, file paths, keys and fingerprints. Clipboard copies and exported files contain the displayed event information, which can reveal when transfers took place. An exported file remains where you save it.
 
-## What the Desktop Application Stores Locally
+A device password protects the active identity file when set. If you leave the password fields blank, the local profile contains the material needed for automatic unlock. Anyone able to copy that profile could use it. A device password does not encrypt contacts, preferences, downloads, previous identities or legacy key files. Protect your OS account, backups and storage.
 
-By default, ANONET stores application data under `~/.anonet/`, including:
+The 12 recovery words can reproduce the identity. Keep them private. New portable backups encrypt the words and identity information with a separate password. Original v1 backup files contain recovery words in readable form and should be protected as carefully as the words. Protecting a new copy leaves older copies unchanged.
 
-- local identity keys
-- seed-hash metadata used for identity recovery validation
-- settings
-- contacts
-- known peer records
-- cached DHT bootstrap nodes
-- downloaded files
+## Network visibility
 
-This data is stored on the local machine controlled by the user.
+- Nearby discovery broadcasts a signed handle, fingerprint, public key, available ports and timestamp. Other devices on the local network can associate these with a network address. A direct transfer reveals peer network addresses.
+- The optional distributed directory shares signed discovery information with peers. Disabling publication cannot remove copies already received by someone else.
+- Anonet registers the same public identity with every configured relay. Contact and presence searches can send the queried ID or fingerprint to each service. Automatic selection can try several relays before a transfer starts. Selecting a specific server limits that send to one relay. The other listeners stay connected. Operators can see source IP addresses, identity lookups and pairings, time and volume. A self-hosted operator controls the server and its logs. The supplied service forwards encrypted streams and does not provide a file mailbox.
+- The transfer protocol exchanges public identity and temporary handshake data before sending encrypted file metadata. The recipient sees the sender fingerprint, filename and size before deciding. File bytes follow approval. A completed receipt refers to the transferred bytes. It offers no guarantee about the safety of a file's contents.
 
-## What ANONET Sends Over the Network
+Verify the entire fingerprint with the other person. Contact cards contain public data and may be copied by anyone you send them to. Anonet does not promise anonymity.
 
-Depending on the feature in use, ANONET may send:
+## Scope
 
-- LAN discovery messages containing your fingerprint and optional DHT port
-- DHT peer announcements containing your username, fingerprint, public key, timestamp, and port candidates
-- encrypted file transfer traffic
-- NAT traversal traffic used to discover external address mappings and attempt peer-to-peer connectivity
-- relay traffic when direct peer-to-peer connection fails
-
-## What ANONET Does Not Intend To Do
-
-The desktop application is designed not to:
-
-- require user accounts
-- require central file storage for peer-to-peer file transfer
-- embed advertising networks
-- embed centralized telemetry by default
-
-## Important Privacy Limits
-
-ANONET improves privacy, but privacy is not absolute.
-
-- If you connect directly to another peer without onion routing, the peer may be able to learn your network address.
-- Relay nodes and network observers may still see connection metadata such as timing, IP addresses, or relay usage, even when payload content is encrypted.
-- DHT announcements are part of peer discovery and intentionally publish limited identity and reachability information needed for the network to function.
-- Anyone with access to your device or your `~/.anonet/` directory may access locally stored application data.
-- Anyone who obtains your seed phrase can recover your identity.
-
-## Seed Phrases and Backups
-
-Your seed phrase is sensitive secret material. You are responsible for protecting it.
-
-- Do not share it.
-- Do not post it online.
-- Prefer offline or otherwise secure backup storage.
-
-## Website and Repository
-
-This repository also contains a website frontend. If you deploy that site using third-party hosting, CDN, analytics, or monitoring providers, those providers may collect data under their own policies. This privacy policy describes the ANONET project and application behavior from the repository as provided, not every third-party hosting environment.
-
-## Open Source Status
-
-The repository source is available for review and contribution, but the current license prohibits commercial use. That makes the project source-available rather than OSI-open-source.
-
-## Changes
-
-This policy may change as the project evolves. Material updates should be reflected in this file and, when appropriate, in the website privacy page.
+The desktop and relay do not require a central user account. Third-party hosting providers, network operators, the separate project website and repository hosts may apply their own data policies. The project is source-available under the non-commercial terms in [LICENSE](LICENSE).

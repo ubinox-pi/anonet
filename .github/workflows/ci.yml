@@ -31,6 +31,11 @@ jobs:
       - name: Run Maven tests
         run: ./mvnw -B test
 
+      - name: Test socket transports and build the standalone relay
+        run: |
+          sh scripts/test-network.sh
+          sh scripts/build-relay.sh
+
   frontend:
     name: Frontend Checks
     runs-on: ubuntu-latest

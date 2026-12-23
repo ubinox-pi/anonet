@@ -25,6 +25,13 @@ import javafx.application.Application;
 public class Launcher {
 
     public static void main(String[] args) {
+        if (args.length == 1 && "--check".equals(args[0])) {
+            if (Launcher.class.getResource("/desktop.css") == null
+                    || !com.anonet.anonetclient.crypto.session.SessionCryptoVerification.runAllTests().isAllPassed())
+                throw new IllegalStateException("Anonet startup check failed");
+            System.out.println("Anonet desktop resources and session checks passed.");
+            return;
+        }
         Application.launch(AnonetApplication.class, args);
     }
 }

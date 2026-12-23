@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.0.0",
+    [string]$Version = "2.0.0",
     [string]$JarPath = ""
 )
 
@@ -25,17 +25,26 @@ $assetPath = Join-Path $outputDir "anonet-windows-x64.zip"
 
 New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
 
-jpackage `
+$stage = Join-Path $outputDir ([Guid]::NewGuid().ToString())
+New-Item -ItemType Directory -Path $stage | Out-Null
+try {
+    Copy-Item -LiteralPath $jarFile.FullName -Destination $stage
+    jpackage `
   --type app-image `
   --name ANONET `
   --dest $outputDir `
-  --input target `
+  --input $stage `
   --main-jar $jarFile.Name `
   --main-class com.anonet.anonetclient.Launcher `
   --app-version $Version `
   --vendor ANONET `
-  --description "Anonymous peer-to-peer encrypted file transfer" `
+  --description "Encrypted local and internet file transfers" `
   --icon src\\main\\resources\\anonet.ico
+
+    if ($LASTEXITCODE -ne 0) { throw "Packaging failed" }
+} finally {
+    Remove-Item -LiteralPath $stage -Recurse -Force
+}
 
 if (Test-Path $assetPath) {
     Remove-Item -LiteralPath $assetPath -Force

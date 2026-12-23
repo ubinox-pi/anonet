@@ -40,6 +40,12 @@ public final class LanPeer {
         this.dhtPort = dhtPort;
     }
 
+    private com.anonet.anonetclient.dht.PeerAnnouncement announcement;
+
+    void setAnnouncement(com.anonet.anonetclient.dht.PeerAnnouncement value) { announcement = value; }
+
+    public com.anonet.anonetclient.dht.PeerAnnouncement getAnnouncement() { return announcement; }
+
     public InetAddress getIpAddress() {
         return ipAddress;
     }

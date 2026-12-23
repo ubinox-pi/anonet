@@ -18,7 +18,6 @@
 
 package com.anonet.anonetclient.logging;
 
-import java.io.BufferedWriter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -32,26 +31,11 @@ public final class LogExporter {
     private static final DateTimeFormatter FILE_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss");
 
     public void exportToFile(List<LogEntry> entries, Path outputPath) throws IOException {
-        try (BufferedWriter writer = Files.newBufferedWriter(outputPath, StandardCharsets.UTF_8)) {
-            writer.write("ANONET Log Export");
-            writer.newLine();
-            writer.write("Generated: " + LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME));
-            writer.newLine();
-            writer.write("Total Entries: " + entries.size());
-            writer.newLine();
-            writer.write("=".repeat(80));
-            writer.newLine();
-            writer.newLine();
-
-            for (LogEntry entry : entries) {
-                writer.write(entry.formatWithThread());
-                writer.newLine();
-            }
-        }
+        Files.writeString(outputPath,exportToString(entries),StandardCharsets.UTF_8);
     }
 
     public void exportCurrentLogs(Path outputPath) throws IOException {
-        exportToFile(AnonetLogger.getStorage().getAll(), outputPath);
+        exportToFile(AnonetLogger.getStorage().sessionEvents(), outputPath);
     }
 
     public Path exportToDefaultPath() throws IOException {
@@ -64,16 +48,8 @@ public final class LogExporter {
     }
 
     public String exportToString(List<LogEntry> entries) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("ANONET Log Export\n");
-        sb.append("Generated: ").append(LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)).append("\n");
-        sb.append("Total Entries: ").append(entries.size()).append("\n");
-        sb.append("=".repeat(80)).append("\n\n");
-
-        for (LogEntry entry : entries) {
-            sb.append(entry.formatWithThread()).append("\n");
-        }
-        return sb.toString();
+        return entries.stream().filter(LogEntry::isAppEvent).map(LogEntry::format)
+                .collect(java.util.stream.Collectors.joining(System.lineSeparator()));
     }
 
     public void exportFiltered(LogLevel minLevel, String sourceFilter, Path outputPath) throws IOException {

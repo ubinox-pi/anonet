@@ -18,209 +18,147 @@
 
 package com.anonet.anonetclient.ui;
 
-import com.anonet.anonetclient.contacts.Contact;
-import com.anonet.anonetclient.contacts.ContactManager;
-import javafx.application.Platform;
-import javafx.collections.FXCollections;
-import javafx.collections.ObservableList;
-import javafx.geometry.Insets;
-import javafx.geometry.Pos;
-import javafx.scene.control.Button;
-import javafx.scene.control.ContextMenu;
-import javafx.scene.control.Label;
-import javafx.scene.control.ListCell;
-import javafx.scene.control.ListView;
-import javafx.scene.control.MenuItem;
-import javafx.scene.control.TextField;
-import javafx.scene.layout.HBox;
-import javafx.scene.layout.Priority;
-import javafx.scene.layout.VBox;
-import javafx.scene.text.Font;
-import javafx.scene.text.FontWeight;
+import com.anonet.anonetclient.contacts.*;
+import com.anonet.anonetclient.dht.PeerAnnouncement;
+import com.anonet.anonetclient.identity.*;
+import javafx.geometry.*;
+import javafx.scene.control.*;
+import javafx.scene.layout.*;
+import java.util.*;
+import static com.anonet.anonetclient.ui.Ui.*;
 
-import java.util.List;
-import java.util.function.Consumer;
-
-public final class ContactListPanel extends VBox {
-
-    private final ContactManager contactManager;
-    private final ObservableList<Contact> contactList;
-    private final ListView<Contact> listView;
-    private final TextField searchField;
-    private Consumer<Contact> onContactSelected;
-    private Consumer<Contact> onSendFile;
-
-    public ContactListPanel(ContactManager contactManager) {
-        this.contactManager = contactManager;
-        this.contactList = FXCollections.observableArrayList();
-
-        setSpacing(10);
-        setPadding(new Insets(10));
-        setStyle("-fx-background-color: #16213e; -fx-background-radius: 5;");
-
-        HBox headerBox = new HBox(10);
-        headerBox.setAlignment(Pos.CENTER_LEFT);
-
-        Label title = new Label("👥 Contacts");
-        title.setFont(Font.font("System", FontWeight.BOLD, 14));
-        title.setStyle("-fx-text-fill: #ffffff;");
-        HBox.setHgrow(title, Priority.ALWAYS);
-
-        Button refreshButton = new Button("🔄");
-        refreshButton.setStyle("-fx-background-color: transparent; -fx-text-fill: #16c79a; -fx-cursor: hand;");
-        refreshButton.setOnAction(e -> refreshContacts());
-
-        headerBox.getChildren().addAll(title, refreshButton);
-
-        searchField = new TextField();
-        searchField.setPromptText("🔍 Search contacts...");
-        searchField.setStyle("-fx-background-color: #0f3460; -fx-text-fill: #ffffff; -fx-prompt-text-fill: #666666;");
-        searchField.textProperty().addListener((obs, old, newVal) -> filterContacts(newVal));
-
-        listView = new ListView<>(contactList);
-        listView.setCellFactory(lv -> new ContactListCell());
-        listView.setStyle("-fx-background-color: #0f3460; -fx-control-inner-background: #0f3460;");
-        listView.setPrefHeight(250);
-        VBox.setVgrow(listView, Priority.ALWAYS);
-
-        listView.getSelectionModel().selectedItemProperty().addListener((obs, old, selected) -> {
-            if (selected != null && onContactSelected != null) {
-                onContactSelected.accept(selected);
-            }
-        });
-
-        Label emptyLabel = new Label("No contacts yet.\nAdd contacts to start sharing!");
-        emptyLabel.setStyle("-fx-text-fill: #a0a0a0; -fx-text-alignment: center;");
-        listView.setPlaceholder(emptyLabel);
-
-        getChildren().addAll(headerBox, searchField, listView);
-
-        setupContactManagerListeners();
-        refreshContacts();
+final class ContactListPanel extends VBox {
+    record Person(String name, String handle, String fingerprint, java.security.PublicKey key) {
+        static Person of(Contact c) { return new Person(c.getDisplayName(), c.getUsername(), c.getFingerprint(), c.getPublicKey()); }
+        static Person of(PeerAnnouncement card) {
+            return new Person(Username.parse(card.getUsername()).displayName(),card.getUsername(),card.getFingerprint(),card.getPublicKey());
+        }
     }
 
-    private void setupContactManagerListeners() {
-        contactManager.onContactAdded(contact -> Platform.runLater(this::refreshContacts));
-        contactManager.onContactRemoved(contact -> Platform.runLater(this::refreshContacts));
-        contactManager.onContactUpdated(contact -> Platform.runLater(this::refreshContacts));
-    }
+    private final AnonetApplication app;
+    private final boolean contactsOnly;
+    private final VBox list = style(stack(0),"listing");
+    private final TextField filter = field("Search by name or ID");
+    private final Map<String,String> presence = new HashMap<>();
+    private int check;
+    private Connections checkedWith;
+    private long checkedAt;
 
-    public void refreshContacts() {
-        List<Contact> sorted = contactManager.getSortedContacts();
-        Platform.runLater(() -> contactList.setAll(sorted));
-    }
-
-    private void filterContacts(String query) {
-        if (query == null || query.isBlank()) {
-            refreshContacts();
+    ContactListPanel(AnonetApplication app, boolean contactsOnly) {
+        super(14);
+        this.app = app;
+        this.contactsOnly = contactsOnly;
+        var add = action("Add contact","plus","plain compact", () -> new AddContactDialog(app).show());
+        var refresh = action("Refresh","refresh","compact",this::refresh);
+        if (contactsOnly) {
+            getChildren().addAll(row(10,grow(filter),refresh,add));
         } else {
-            List<Contact> filtered = contactManager.search(query);
-            Platform.runLater(() -> contactList.setAll(filtered));
+            getChildren().add(row(10,label("Recipients","section"),spring(),add));
         }
+        getChildren().add(list);
+        filter.textProperty().addListener((o,v,t) -> populate());
+        populate();
     }
 
-    public void setOnContactSelected(Consumer<Contact> handler) {
-        this.onContactSelected = handler;
+    private void refresh() {
+        if (app.connections == null) return;
+        int version = ++check;
+        checkedWith = app.connections;
+        checkedAt = System.nanoTime();
+        presence.clear();
+        for (Contact c : app.contacts.getAllContacts()) {
+            var fp = c.getFingerprint();
+            var connection = app.connections;
+            async(() -> connection.presence(fp), found -> {
+                if (connection != app.connections || version != check) return;
+                presence.put(fp,found);
+                populate();
+            }, error -> { if (version == check) { presence.remove(fp); populate(); } });
+        }
+        populate();
     }
 
-    public void setOnSendFile(Consumer<Contact> handler) {
-        this.onSendFile = handler;
-    }
-
-    public Contact getSelectedContact() {
-        return listView.getSelectionModel().getSelectedItem();
-    }
-
-    private class ContactListCell extends ListCell<Contact> {
-        @Override
-        protected void updateItem(Contact contact, boolean empty) {
-            super.updateItem(contact, empty);
-            if (empty || contact == null) {
-                setGraphic(null);
-                setText(null);
-                setContextMenu(null);
-            } else {
-                HBox cell = new HBox(10);
-                cell.setAlignment(Pos.CENTER_LEFT);
-                cell.setPadding(new Insets(8));
-
-                String statusIcon = contact.isOnline() ? "🟢" : "⚫";
-                String favoriteIcon = contact.isFavorite() ? "⭐ " : "";
-
-                Label statusLabel = new Label(statusIcon);
-                statusLabel.setStyle("-fx-font-size: 10;");
-
-                VBox infoBox = new VBox(2);
-                Label nameLabel = new Label(favoriteIcon + contact.getDisplayName());
-                nameLabel.setStyle("-fx-text-fill: #ffffff; -fx-font-weight: bold; -fx-font-size: 12;");
-
-                Label usernameLabel = new Label(contact.getUsername());
-                usernameLabel.setStyle("-fx-text-fill: #a0a0a0; -fx-font-size: 10;");
-
-                infoBox.getChildren().addAll(nameLabel, usernameLabel);
-                HBox.setHgrow(infoBox, Priority.ALWAYS);
-
-                Button sendButton = new Button("📤");
-                sendButton.setStyle("-fx-background-color: #16c79a; -fx-text-fill: #ffffff; -fx-font-size: 10; -fx-cursor: hand; -fx-padding: 3 8;");
-                sendButton.setOnAction(e -> {
-                    if (onSendFile != null) {
-                        onSendFile.accept(contact);
-                    }
-                });
-
-                cell.getChildren().addAll(statusLabel, infoBox, sendButton);
-                setGraphic(cell);
-                setStyle("-fx-background-color: transparent;");
-
-                ContextMenu contextMenu = createContextMenu(contact);
-                setContextMenu(contextMenu);
+    void populate() {
+        if (checkedWith != app.connections || (System.nanoTime() - checkedAt) > 30_000_000_000L) presence.clear();
+        String term = filter.getText().strip().toLowerCase(Locale.ROOT);
+        Map<String,Person> people = new LinkedHashMap<>();
+        Set<String> local = new HashSet<>();
+        if (app.connections != null) {
+            for (var peer : app.connections.nearby()) {
+                local.add(peer.getFingerprint());
+                if (!contactsOnly) people.put(peer.getFingerprint(), Person.of(peer.getAnnouncement()));
             }
         }
-
-        private ContextMenu createContextMenu(Contact contact) {
-            ContextMenu menu = new ContextMenu();
-
-            MenuItem sendItem = new MenuItem("📤 Send File");
-            sendItem.setOnAction(e -> {
-                if (onSendFile != null) onSendFile.accept(contact);
-            });
-
-            MenuItem favoriteItem = new MenuItem(contact.isFavorite() ? "⭐ Remove from Favorites" : "⭐ Add to Favorites");
-            favoriteItem.setOnAction(e -> toggleFavorite(contact));
-
-            MenuItem copyItem = new MenuItem("📋 Copy Username");
-            copyItem.setOnAction(e -> copyToClipboard(contact.getUsername()));
-
-            MenuItem deleteItem = new MenuItem("🗑️ Delete Contact");
-            deleteItem.setOnAction(e -> deleteContact(contact));
-
-            menu.getItems().addAll(sendItem, favoriteItem, copyItem, deleteItem);
-            return menu;
+        for (var c : app.contacts.getSortedContacts()) people.put(c.getFingerprint(),Person.of(c));
+        list.getChildren().clear();
+        for (Person p : people.values()) {
+            if (!(p.name+" "+p.handle).toLowerCase(Locale.ROOT).contains(term)) continue;
+            if (!list.getChildren().isEmpty()) {
+                var rule = style(new Region(),"rule");
+                rule.setPrefHeight(1); list.getChildren().add(rule);
+            }
+            var saved = app.contacts.findByFingerprint(p.fingerprint);
+            var name = label((saved.map(Contact::isFavorite).orElse(false) ? "★  " : "") + p.name, "strong");
+            String connection = local.contains(p.fingerprint) ? "Nearby" :
+                    presence.getOrDefault(p.fingerprint,"Saved");
+            var detail = label(p.handle + "   ·   " + connection,"sub");
+            detail.setTooltip(new Tooltip(p.handle + "\n" + p.fingerprint));
+            var info = grow(stack(3,name,detail));
+            info.setMinWidth(40);
+            var avatar = label(p.name.substring(0,1).toUpperCase(Locale.ROOT),"avatar");
+            avatar.setMinSize(39,39);
+            var details = button("Details","plain compact", () -> showDetails(p));
+            var send = button("Send","compact",() -> app.chooseRecipient(p));
+            send.setAccessibleText("Send file to " + p.name);
+            list.getChildren().add(style(row(12,avatar,info,details,send),"list-row"));
+        }
+        if (list.getChildren().isEmpty()) {
+            var empty = stack(6,label(!term.isBlank() ? "No results" : contactsOnly ? "No saved contacts" : "No nearby devices yet","strong"),
+                    note(!term.isEmpty() ? "Try another name or ID." : contactsOnly ?
+                    "Copy your ID to invite someone, or add their contact card." :
+                    "Open Anonet on the same Wi-Fi, or add a contact to send over the internet."));
+            empty.setPadding(new Insets(24,6,24,6));
+            if (term.isEmpty() && !contactsOnly) empty.getChildren().add(button("Connection settings","plain compact",() -> app.navigate(3)));
+            list.getChildren().add(empty);
         }
     }
 
-    private void toggleFavorite(Contact contact) {
-        try {
-            contactManager.setFavorite(contact, !contact.isFavorite());
-            refreshContacts();
-        } catch (Exception e) {
-            // Ignore
-        }
-    }
-
-    private void deleteContact(Contact contact) {
-        try {
-            contactManager.removeContact(contact);
-            refreshContacts();
-        } catch (Exception e) {
-            // Ignore
-        }
-    }
-
-    private void copyToClipboard(String text) {
-        javafx.scene.input.Clipboard clipboard = javafx.scene.input.Clipboard.getSystemClipboard();
-        javafx.scene.input.ClipboardContent content = new javafx.scene.input.ClipboardContent();
-        content.putString(text);
-        clipboard.setContent(content);
+    void showDetails(Person person) {
+        var content = stack(12);
+        var dialog = popup(app.stage,"Contact details",535,478,content);
+        var saved = app.contacts.findByFingerprint(person.fingerprint);
+        var key = note(person.fingerprint);
+        key.getStyleClass().add("mono");
+        var error = style(note(""),"error");
+        var copy = button("Copy card","", () -> {});
+        copy.setOnAction(e -> copy(new ContactExporter().exportToShareableFormat(
+                new Contact(person.name,person.handle,person.fingerprint,person.key)),copy));
+        var toggle = button(saved.isPresent() ? (saved.get().isFavorite() ? "Unstar" : "Star") : "Save contact","primary",() -> {
+            try {
+                if (saved.isPresent()) app.contacts.setFavorite(saved.get(),!saved.get().isFavorite());
+                else app.contacts.addContact(person.name,person.handle,person.fingerprint,person.key);
+                dialog.close();
+                app.refresh();
+            } catch (Exception e) { error.setText(e.getMessage()); }
+        });
+        var controls = row(8,toggle,copy);
+        saved.ifPresent(c -> controls.getChildren().add(button("Delete","plain danger",() -> {
+            if (!confirm(dialog,"Delete contact?","Remove " + c.getUsername() + " from this device?","Delete")) return;
+            try { app.contacts.removeContact(c); dialog.close(); app.refresh(); }
+            catch (ContactException e) { error.setText(e.getMessage()); }
+        })));
+        var reference = field("Paste their full fingerprint to compare");
+        var comparison = note("");
+        reference.textProperty().addListener((o,old,value) -> {
+            comparison.getStyleClass().removeAll("error","good");
+            if (value.isBlank()) { comparison.setText(""); return; }
+            String candidate = value.replaceAll("\\s+","").replace(":","");
+            boolean matches = candidate.length() == 64 && new ContactVerification().verifyFingerprint(person.key,candidate);
+            comparison.setText(matches ? "The full fingerprints match." : "Fingerprints differ. Do not send until you verify this contact.");
+            comparison.getStyleClass().add(matches ? "good" : "error");
+        });
+        content.getChildren().addAll(label(person.handle,"section"),
+                note("Get this person’s fingerprint over a separate channel."),key,reference,comparison,controls,error);
+        dialog.show();
     }
 }

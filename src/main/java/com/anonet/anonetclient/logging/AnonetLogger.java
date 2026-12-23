@@ -25,8 +25,8 @@ public final class AnonetLogger {
 
     private static final LogStorage GLOBAL_STORAGE = new LogStorage();
     private static final Map<String, AnonetLogger> LOGGERS = new ConcurrentHashMap<>();
-    private static volatile LogLevel globalMinLevel = LogLevel.DEBUG;
-    private static volatile boolean consoleOutput = true;
+    private static volatile LogLevel globalMinLevel = LogLevel.WARN;
+    private static volatile boolean consoleOutput = false;
 
     private final String name;
     private LogLevel minLevel;

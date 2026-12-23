@@ -87,8 +87,11 @@ public final class ContactManager {
         }
 
         Contact contact = new Contact(displayName, username, fingerprint, publicKey);
+        List<Contact> next = new ArrayList<>(contacts);
+        next.add(contact);
+        storage.save(next);
         contacts.add(contact);
-        save();
+        com.anonet.anonetclient.logging.AppEvent.CONTACT_ADDED.record();
         notifyAdd(contact);
         LOG.info("Added contact: %s (%s)", displayName, fingerprint.substring(0, 8));
         return contact;
@@ -128,8 +131,11 @@ public final class ContactManager {
     }
 
     public void removeContact(Contact contact) throws ContactException {
-        if (contacts.remove(contact)) {
-            save();
+        List<Contact> next = new ArrayList<>(contacts);
+        if (next.remove(contact)) {
+            storage.save(next);
+            contacts.remove(contact);
+            com.anonet.anonetclient.logging.AppEvent.CONTACT_DELETED.record();
             notifyRemove(contact);
             LOG.info("Removed contact: %s", contact.getDisplayName());
         }
@@ -145,31 +151,33 @@ public final class ContactManager {
     public void updateContact(Contact contact) throws ContactException {
         int index = contacts.indexOf(contact);
         if (index >= 0) {
-            contacts.set(index, contact);
-            save();
+            var next = new ArrayList<>(contacts);
+            next.set(index,contact);
+            storage.save(next);
+            contacts.set(index,contact);
             notifyUpdate(contact);
         }
     }
 
     public void setFavorite(Contact contact, boolean favorite) throws ContactException {
+        boolean previous = contact.isFavorite();
         contact.setFavorite(favorite);
-        updateContact(contact);
+        try { updateContact(contact); }
+        catch (ContactException failure) { contact.setFavorite(previous); throw failure; }
     }
 
     public void updateLastSeen(String fingerprint, long timestamp) throws ContactException {
-        findByFingerprint(fingerprint).ifPresent(contact -> {
-            contact.setLastSeen(timestamp);
-            try {
-                updateContact(contact);
-            } catch (ContactException e) {
-                // Ignore save errors for last seen updates
-            }
-        });
+        var contact = findByFingerprint(fingerprint).orElse(null);
+        if (contact == null) return;
+        long previous = contact.getLastSeen();
+        contact.setLastSeen(timestamp);
+        try { updateContact(contact); }
+        catch (ContactException failure) { contact.setLastSeen(previous); throw failure; }
     }
 
     public Optional<Contact> findByFingerprint(String fingerprint) {
         return contacts.stream()
-                .filter(c -> c.getFingerprint().equals(fingerprint))
+                .filter(c -> c.getFingerprint().equalsIgnoreCase(fingerprint.replace(":", "")))
                 .findFirst();
     }
 
@@ -211,7 +219,7 @@ public final class ContactManager {
         return contacts.stream()
                 .sorted(Comparator
                         .comparing(Contact::isFavorite).reversed()
-                        .thenComparing(Contact::isOnline).reversed()
+                        .thenComparing(Comparator.comparing(Contact::isOnline).reversed())
                         .thenComparing(Contact::getDisplayName, String.CASE_INSENSITIVE_ORDER))
                 .collect(Collectors.toList());
     }
@@ -229,9 +237,9 @@ public final class ContactManager {
             try {
                 var future = dhtClient.lookup(contact.getUsername());
                 var announcementOpt = future.get(5, java.util.concurrent.TimeUnit.SECONDS);
-                if (announcementOpt.isPresent()) {
-                    contact.setLastSeen(System.currentTimeMillis());
-                }
+                if (announcementOpt.filter(peer -> peer.validIdentity()
+                        && peer.getFingerprint().equals(contact.getFingerprint())).isPresent())
+                    updateLastSeen(contact.getFingerprint(),System.currentTimeMillis());
             } catch (Exception e) {
                 // Ignore lookup errors
             }
@@ -298,20 +306,18 @@ public final class ContactManager {
     }
 
     public void clear() throws ContactException {
+        storage.save(List.of());
         contacts.clear();
-        save();
     }
 
     public void importContacts(List<Contact> newContacts) throws ContactException {
-        int imported = 0;
-        for (Contact contact : newContacts) {
-            if (findByFingerprint(contact.getFingerprint()).isEmpty()) {
-                contacts.add(contact);
-                notifyAdd(contact);
-                imported++;
-            }
-        }
-        save();
+        var next = new ArrayList<>(contacts);
+        for (var contact : newContacts) if (!next.contains(contact)) next.add(contact);
+        storage.save(next);
+        var added = new ArrayList<>(next.subList(contacts.size(),next.size()));
+        contacts.addAll(added);
+        added.forEach(this::notifyAdd);
+        int imported = added.size();
         LOG.info("Imported %d new contacts (skipped %d duplicates)", imported, newContacts.size() - imported);
     }
 

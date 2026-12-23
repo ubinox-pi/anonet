@@ -30,6 +30,7 @@ import java.net.SocketException;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -82,7 +83,8 @@ public final class DhtNode {
             return;
         }
 
-        socket = bindPort(port, 5);
+        try { socket = bindPort(port, 5); }
+        catch (SocketException e) { running.set(false); rateLimiter.shutdown(); throw e; }
         socket.setSoTimeout(1000);
 
         listenerExecutor = Executors.newSingleThreadExecutor(r -> {
@@ -121,6 +123,8 @@ public final class DhtNode {
             maintenanceExecutor.shutdownNow();
         }
 
+        pendingQueries.values().forEach(q -> q.done.complete(false));
+        pendingQueries.clear();
         rateLimiter.shutdown();
         LOG.info("DHT node stopped");
         notifyStatus("DHT node stopped");
@@ -146,34 +150,34 @@ public final class DhtNode {
         this.statusCallback = callback;
     }
 
-    public void ping(InetSocketAddress address) {
+    public CompletableFuture<Boolean> ping(InetSocketAddress address) {
         int txnId = transactionIdCounter.getAndIncrement();
         DhtMessage ping = DhtMessage.createPing(txnId, nodeId);
-        sendMessage(ping, address);
+        return request(ping, address);
     }
 
     public void findNode(NodeId targetId, InetSocketAddress address) {
         int txnId = transactionIdCounter.getAndIncrement();
         DhtMessage findNode = DhtMessage.createFindNode(txnId, nodeId, targetId);
-        sendMessage(findNode, address);
+        request(findNode, address);
     }
 
-    public void findValue(NodeId key, InetSocketAddress address) {
+    public CompletableFuture<Boolean> findValue(NodeId key, InetSocketAddress address) {
         int txnId = transactionIdCounter.getAndIncrement();
         DhtMessage findValue = DhtMessage.createFindValue(txnId, nodeId, key);
-        sendMessage(findValue, address);
+        return request(findValue, address);
     }
 
     public void store(NodeId key, byte[] value, InetSocketAddress address) {
         int txnId = transactionIdCounter.getAndIncrement();
         DhtMessage store = DhtMessage.createStore(txnId, nodeId, key, value);
-        sendMessage(store, address);
+        request(store, address);
     }
 
     public void announce(PeerAnnouncement announcement, InetSocketAddress address) {
         int txnId = transactionIdCounter.getAndIncrement();
         DhtMessage announce = DhtMessage.createAnnounce(txnId, nodeId, announcement.toBytes());
-        sendMessage(announce, address);
+        request(announce, address);
     }
 
     public void bootstrap(InetSocketAddress bootstrapNode) {
@@ -197,7 +201,7 @@ public final class DhtNode {
                 handlePacket(data, sender);
 
             } catch (java.net.SocketTimeoutException e) {
-                checkPendingQueries();
+                // Deadlines run independently of packet arrival.
             } catch (IOException e) {
                 if (running.get()) {
                     notifyStatus("Receive error: " + e.getMessage());
@@ -212,8 +216,16 @@ public final class DhtNode {
         }
         try {
             DhtMessage message = DhtMessage.fromBytes(data);
+            var type = message.getType();
+            if (switch (type) {
+                case VALUE, NODES, PONG, ANNOUNCED, STORED -> true;
+                default -> false;
+            }) {
+                var pending = pendingQueries.get(message.getTransactionId());
+                if (pending == null || !pending.address.equals(sender) || !pending.accepts(type)) return;
+            }
             DhtContact contact = new DhtContact(message.getSenderId(), sender);
-            routingTable.addContact(contact);
+            routingTable.addContact(contact).ifPresent(old -> probe(old, contact));
 
             switch (message.getType()) {
                 case PING -> handlePing(message, sender);
@@ -254,7 +266,7 @@ public final class DhtNode {
     private void handleNodes(DhtMessage message, InetSocketAddress sender) {
         List<DhtContact> contacts = message.getContacts();
         for (DhtContact contact : contacts) {
-            if (!contact.getNodeId().equals(nodeId)) {
+            if (!contact.getNodeId().equals(nodeId) && routingTable.getContact(contact.getNodeId()).isEmpty()) {
                 routingTable.addContact(contact);
             }
         }
@@ -283,15 +295,15 @@ public final class DhtNode {
         if (payload != null && payload.length > 0) {
             try {
                 PeerAnnouncement announcement = PeerAnnouncement.fromBytes(payload);
-                if (announcement.verify()) {
-                    storage.store(announcement.getDhtKey(), payload);
-                    storage.store(announcement.getFingerprintKey(), payload);
+                if (announcement.validIdentity()) {
+                    storage.store(announcement.getDhtKey(), payload, announcement.getTimestamp());
+                    storage.store(announcement.getFingerprintKey(), payload, announcement.getTimestamp());
                     LOG.info("Stored VALUE from %s: user=%s, usernameKey=%s, fpKey=%s", sender, announcement.getUsername(), announcement.getDhtKey().toShortHex(), announcement.getFingerprintKey().toShortHex());
                 } else {
-                    LOG.warn("VALUE from %s failed verification", sender);
+                    com.anonet.anonetclient.logging.AppEvent.RECORD_INVALID.record();
                 }
             } catch (Exception e) {
-                LOG.warn("Received invalid announcement from %s: %s", sender, e.getMessage());
+                com.anonet.anonetclient.logging.AppEvent.RECORD_INVALID.record();
             }
         }
         completePendingQuery(message.getTransactionId(), payload);
@@ -301,7 +313,10 @@ public final class DhtNode {
         NodeId key = message.getStoreKey();
         byte[] value = message.getStoreValue();
         if (key != null && value.length > 0) {
-            storage.store(key, value);
+            var announcement = PeerAnnouncement.fromBytes(value);
+            if (!announcement.validIdentity() || !(key.equals(announcement.getDhtKey()) ||
+                    key.equals(announcement.getFingerprintKey()))) return;
+            storage.store(key, value, announcement.getTimestamp());
             DhtMessage stored = DhtMessage.createStored(message.getTransactionId(), nodeId, true);
             sendMessage(stored, sender);
         }
@@ -314,9 +329,9 @@ public final class DhtNode {
     private void handleAnnounce(DhtMessage message, InetSocketAddress sender) {
         try {
             PeerAnnouncement announcement = PeerAnnouncement.fromBytes(message.getPayload());
-            if (announcement.verify()) {
-                storage.store(announcement.getDhtKey(), message.getPayload());
-                storage.store(announcement.getFingerprintKey(), message.getPayload());
+            if (announcement.validIdentity()) {
+                storage.store(announcement.getDhtKey(), message.getPayload(), announcement.getTimestamp());
+                storage.store(announcement.getFingerprintKey(), message.getPayload(), announcement.getTimestamp());
                 LOG.info("Stored ANNOUNCE from %s: user=%s, usernameKey=%s", sender, announcement.getUsername(), announcement.getDhtKey().toShortHex());
                 DhtMessage announced = DhtMessage.createAnnounced(message.getTransactionId(), nodeId, true);
                 sendMessage(announced, sender);
@@ -328,6 +343,7 @@ public final class DhtNode {
     }
 
     private void handleAnnounced(DhtMessage message, InetSocketAddress sender) {
+        if (java.util.Arrays.equals(message.getPayload(), new byte[]{1})) lastConfirmed = System.currentTimeMillis();
         completePendingQuery(message.getTransactionId());
     }
 
@@ -341,50 +357,60 @@ public final class DhtNode {
         }
     }
 
-    private void completePendingQuery(int transactionId) {
-        completePendingQuery(transactionId, null);
-    }
-
-    private void completePendingQuery(int transactionId, byte[] result) {
-        PendingQuery query = pendingQueries.remove(transactionId);
-        if (query != null && query.callback != null) {
-            query.callback.accept(result);
+    private record PendingQuery(InetSocketAddress address, DhtMessage.Type request, CompletableFuture<Boolean> done) {
+        boolean accepts(DhtMessage.Type reply) {
+            return switch (request) {
+                case PING -> reply == DhtMessage.Type.PONG;
+                case ANNOUNCE -> reply == DhtMessage.Type.ANNOUNCED;
+                case FIND_NODE -> reply == DhtMessage.Type.NODES;
+                case FIND_VALUE -> reply == DhtMessage.Type.NODES || reply == DhtMessage.Type.VALUE;
+                case STORE -> reply == DhtMessage.Type.STORED;
+                default -> false;
+            };
         }
     }
 
-    private void checkPendingQueries() {
-        long now = System.currentTimeMillis();
-        pendingQueries.entrySet().removeIf(entry -> {
-            if (now - entry.getValue().timestamp > QUERY_TIMEOUT_MS) {
-                return true;
+    private CompletableFuture<Boolean> request(DhtMessage message, InetSocketAddress address) {
+        if (!running.get() || address.isUnresolved() || pendingQueries.size() >= 512)
+            return CompletableFuture.completedFuture(false);
+        var done = new CompletableFuture<Boolean>();
+        var pending = new PendingQuery(address, message.getType(), done);
+        int id = message.getTransactionId();
+        pendingQueries.put(id, pending);
+        done.completeOnTimeout(false, 2, TimeUnit.SECONDS).whenComplete((v,e) -> pendingQueries.remove(id, pending));
+        sendMessage(message, address);
+        return done;
+    }
+
+    private void completePendingQuery(int id, byte[]... ignored) {
+        PendingQuery pending = pendingQueries.remove(id);
+        if (pending != null) pending.done.complete(true);
+    }
+
+    private volatile long lastConfirmed;
+    public boolean announced() { return System.currentTimeMillis() - lastConfirmed < 600_000; }
+
+    private final java.util.Set<NodeId> probing = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private void probe(DhtContact contact, DhtContact replacement) {
+        if (!probing.add(contact.getNodeId())) return;
+        ping(contact.getAddress()).thenAccept(ok -> {
+            probing.remove(contact.getNodeId());
+            if (ok || !running.get() || routingTable.getContact(contact.getNodeId()).orElse(null) != contact) return;
+            contact.incrementFailedQueries();
+            if (contact.isBad()) {
+                routingTable.removeContact(contact.getNodeId());
+                if (replacement != null) routingTable.addContact(replacement);
             }
-            return false;
         });
     }
 
     private void maintenance() {
         storage.evictExpired();
-
-        List<DhtContact> stale = routingTable.getStaleContacts();
-        for (DhtContact contact : stale) {
-            ping(contact.getAddress());
-        }
+        routingTable.getStaleContacts().forEach(contact -> probe(contact, null));
     }
 
     private void notifyStatus(String status) {
-        if (statusCallback != null) {
-            statusCallback.accept(status);
-        }
-    }
-
-    private static class PendingQuery {
-        final long timestamp;
-        final Consumer<byte[]> callback;
-
-        PendingQuery(Consumer<byte[]> callback) {
-            this.timestamp = System.currentTimeMillis();
-            this.callback = callback;
-        }
+        if (statusCallback != null) statusCallback.accept(status);
     }
 
     public int getActualPort() {

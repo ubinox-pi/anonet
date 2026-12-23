@@ -75,24 +75,7 @@ public final class RoutingTable {
     }
 
     public List<DhtContact> getClosestContacts(NodeId target, int count) {
-        List<DhtContact> allContacts = new ArrayList<>();
-
-        int startBucket = getBucketIndex(target);
-
-        allContacts.addAll(buckets[startBucket].getContacts());
-
-        for (int offset = 1; offset < NUM_BUCKETS && allContacts.size() < count; offset++) {
-            int lowerIndex = startBucket - offset;
-            int higherIndex = startBucket + offset;
-
-            if (lowerIndex >= 0) {
-                allContacts.addAll(buckets[lowerIndex].getContacts());
-            }
-            if (higherIndex < NUM_BUCKETS) {
-                allContacts.addAll(buckets[higherIndex].getContacts());
-            }
-        }
-
+        List<DhtContact> allContacts = getAllContacts();
         allContacts.sort((a, b) -> {
             NodeId distA = a.getNodeId().xorDistance(target);
             NodeId distB = b.getNodeId().xorDistance(target);
@@ -154,17 +137,7 @@ public final class RoutingTable {
     }
 
     private int getBucketIndex(NodeId nodeId) {
-        NodeId distance = localNodeId.xorDistance(nodeId);
-        byte[] distBytes = distance.getBytes();
-
-        for (int i = 0; i < NodeId.ID_LENGTH_BYTES; i++) {
-            int b = distBytes[i] & 0xFF;
-            if (b != 0) {
-                int leadingZeros = Integer.numberOfLeadingZeros(b) - 24;
-                return NUM_BUCKETS - 1 - (i * 8 + leadingZeros);
-            }
-        }
-        return 0;
+        return localNodeId.getBucketIndex(nodeId);
     }
 
     @Override

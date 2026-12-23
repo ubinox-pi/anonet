@@ -51,9 +51,7 @@ public final class ContactVerification {
     }
 
     public boolean verifyDiscriminatorMatch(PublicKey publicKey, String username) {
-        if (!username.contains("#")) {
-            return true;
-        }
+        if (!com.anonet.anonetclient.identity.Username.isValid(username)) return false;
 
         String discriminator = username.substring(username.indexOf('#') + 1);
         String fingerprint = computeFingerprint(publicKey);

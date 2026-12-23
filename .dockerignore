@@ -1,0 +1,14 @@
+**
+!Dockerfile
+!LICENSE
+!scripts/
+!scripts/build-relay.sh
+!src/
+!src/main/
+!src/main/java/
+!src/main/java/com/
+!src/main/java/com/**
+**/frontend/
+**/*.p12
+**/*.pem
+**/*.key

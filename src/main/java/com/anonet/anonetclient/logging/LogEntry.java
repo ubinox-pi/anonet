@@ -30,14 +30,26 @@ public final class LogEntry {
     private final String source;
     private final String message;
     private final String threadName;
+    private final AppEvent event;
 
     public LogEntry(LogLevel level, String source, String message) {
+        this(level,source,message,null);
+    }
+
+    LogEntry(AppEvent event) {
+        this(event.level, event.source, event.message, event);
+    }
+
+    private LogEntry(LogLevel level, String source, String message, AppEvent event) {
+        this.event = event;
         this.timestamp = LocalDateTime.now();
         this.level = level;
         this.source = source;
         this.message = message;
         this.threadName = Thread.currentThread().getName();
     }
+
+    public boolean isAppEvent() { return event != null; }
 
     public LocalDateTime getTimestamp() {
         return timestamp;

@@ -145,18 +145,17 @@ public final class HandshakeHelper {
     private static SignedEphemeralKey deserializeSignedKey(byte[] data) {
         ByteBuffer buffer = ByteBuffer.wrap(data);
 
-        int ephemeralKeyLength = buffer.getInt();
-        byte[] ephemeralKey = new byte[ephemeralKeyLength];
-        buffer.get(ephemeralKey);
+        var key = new SignedEphemeralKey(readField(buffer), readField(buffer), readField(buffer));
+        if (buffer.hasRemaining()) throw new FileTransferException("Unexpected handshake data");
+        return key;
+    }
 
-        int signatureLength = buffer.getInt();
-        byte[] signature = new byte[signatureLength];
-        buffer.get(signature);
-
-        int identityKeyLength = buffer.getInt();
-        byte[] identityKey = new byte[identityKeyLength];
-        buffer.get(identityKey);
-
-        return new SignedEphemeralKey(ephemeralKey, signature, identityKey);
+    private static byte[] readField(ByteBuffer buffer) {
+        if (buffer.remaining() < 4) throw new FileTransferException("Truncated handshake");
+        int size = buffer.getInt();
+        if (size <= 0 || size > buffer.remaining()) throw new FileTransferException("Invalid key size");
+        byte[] data = new byte[size];
+        buffer.get(data);
+        return data;
     }
 }

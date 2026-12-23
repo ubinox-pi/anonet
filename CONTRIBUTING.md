@@ -48,8 +48,10 @@ npm run dev
 ### Headless Node via Docker
 
 ```powershell
-docker build -t anonet-node .
-docker run --rm -p 51821:51821 -p 51822:51822 -p 51823:51823 anonet-node
+# Prepare the two TLS files and ANONET_TLS_DIR as described in RELAY.md.
+docker compose build
+docker compose run --rm relay --check
+docker compose up -d
 ```
 
 ## Codebase Map
@@ -57,7 +59,7 @@ docker run --rm -p 51821:51821 -p 51822:51822 -p 51823:51823 anonet-node
 - `src/main/java/com/anonet/anonetclient/ui`
   JavaFX application, setup wizard, settings, logs, contacts, history.
 - `src/main/java/com/anonet/anonetclient/identity`
-  Seed phrases, identity persistence, backup/restore, usernames, QR generation.
+  Seed phrases, identity persistence, backup/restore, usernames, contact IDs.
 - `src/main/java/com/anonet/anonetclient/crypto`
   Core cryptographic helpers.
 - `src/main/java/com/anonet/anonetclient/crypto/session`
@@ -73,7 +75,7 @@ docker run --rm -p 51821:51821 -p 51822:51822 -p 51823:51823 anonet-node
 - `src/main/java/com/anonet/anonetclient/relay`
   Relay protocol, client/server implementation, headless relay node.
 - `src/main/java/com/anonet/anonetclient/onion`
-  Onion cells, circuits, relay behavior.
+  Experimental cell codecs. No active onion service.
 - `frontend/`
   Next.js landing page and download site.
 

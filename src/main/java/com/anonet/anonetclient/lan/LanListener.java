@@ -48,7 +48,7 @@ public final class LanListener {
 
     @FunctionalInterface
     public interface PeerDiscoveredCallback {
-        void onPeerDiscovered(InetAddress address, String fingerprint, int dhtPort);
+        void onPeerDiscovered(InetAddress address, com.anonet.anonetclient.dht.PeerAnnouncement record);
     }
 
     public LanListener(String ownFingerprint, PeerDiscoveredCallback peerDiscoveredCallback) {
@@ -80,7 +80,7 @@ public final class LanListener {
                     return;
                 } catch (SocketException e) {
                     lastException = e;
-                    LOG.warn("Port %d in use, trying next port...", portToTry);
+                    com.anonet.anonetclient.logging.AppEvent.PORT_BUSY.record();
                 }
             }
 
@@ -97,12 +97,7 @@ public final class LanListener {
     public void stop() {
         if (running.compareAndSet(true, false)) {
             LOG.info("LAN listener stopped");
-            executor.shutdown();
-            try {
-                executor.awaitTermination(2, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            executor.shutdownNow();
             if (socket != null && !socket.isClosed()) {
                 socket.close();
             }
@@ -128,23 +123,14 @@ public final class LanListener {
     }
 
     private void processPacket(DatagramPacket packet) {
-        LanDiscoveryProtocol.DiscoveryMessage message = LanDiscoveryProtocol.parseDiscoveryMessage(
-                packet.getData(),
-                packet.getLength()
-        );
-
-        if (message == null) {
-            return;
+        try {
+            var message = com.anonet.anonetclient.dht.PeerAnnouncement.fromBytes(
+                    java.util.Arrays.copyOf(packet.getData(), packet.getLength()));
+            if (!ownFingerprint.equals(message.getFingerprint()) && message.validIdentity())
+                peerDiscoveredCallback.onPeerDiscovered(packet.getAddress(), message);
+        } catch (RuntimeException ignored) {
+            // Another application or version may be broadcasting on this port.
         }
-
-        String peerFingerprint = message.getFingerprint();
-
-        if (peerFingerprint.equals(ownFingerprint)) {
-            return;
-        }
-
-        LOG.debug("Discovered LAN peer: %s from %s (DHT port: %d)", peerFingerprint, packet.getAddress(), message.getDhtPort());
-        peerDiscoveredCallback.onPeerDiscovered(packet.getAddress(), peerFingerprint, message.getDhtPort());
     }
 
     public boolean isRunning() {

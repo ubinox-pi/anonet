@@ -38,6 +38,12 @@ import java.security.spec.InvalidKeySpecException;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
+import com.anonet.anonetclient.storage.Filesafe;
+import com.google.gson.*;
+import java.security.GeneralSecurityException;
+import java.security.Signature;
+import java.security.InvalidKeyException;
+import java.util.Base64;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
@@ -62,149 +68,190 @@ public final class IdentityManager {
     private final Path publicKeyPath;
     private final Path seedHashPath;
 
+    private final Path profile;
+
     public IdentityManager() {
-        this.anonetDirectory = Path.of(System.getProperty("user.home"), ANONET_DIRECTORY);
-        this.privateKeyPath = anonetDirectory.resolve(PRIVATE_KEY_FILE);
-        this.publicKeyPath = anonetDirectory.resolve(PUBLIC_KEY_FILE);
-        this.seedHashPath = anonetDirectory.resolve(SEED_HASH_FILE);
+        this(Path.of(System.getProperty("user.home"), ANONET_DIRECTORY));
     }
 
-    public LocalIdentity loadOrCreateIdentity() {
-        LOG.info("Loading or creating identity");
-        if (identityExists()) {
-            LOG.info("Identity exists, loading from disk");
-            return loadIdentity();
-        }
-        LOG.info("No identity found, creating new identity");
-        return createAndPersistIdentity();
-    }
-
-    public LocalIdentity createFromSeedPhrase(SeedPhrase seedPhrase) {
-        LOG.info("Creating identity from seed phrase");
-        LocalIdentity identity = DeterministicIdentity.deriveFromSeedPhrase(seedPhrase);
-        persistIdentityWithSeed(identity, seedPhrase);
-        return identity;
-    }
-
-    public LocalIdentity restoreFromSeedPhrase(SeedPhrase seedPhrase) {
-        LOG.info("Restoring identity from seed phrase");
-        LocalIdentity identity = DeterministicIdentity.deriveFromSeedPhrase(seedPhrase);
-        persistIdentityWithSeed(identity, seedPhrase);
-        return identity;
+    public IdentityManager(Path dir) {
+        anonetDirectory = dir;
+        privateKeyPath = dir.resolve(PRIVATE_KEY_FILE);
+        publicKeyPath = dir.resolve(PUBLIC_KEY_FILE);
+        seedHashPath = dir.resolve(SEED_HASH_FILE);
+        profile = dir.resolve("identity-v2.json");
     }
 
     public boolean identityExists() {
-        return Files.exists(privateKeyPath) && Files.exists(publicKeyPath);
+        return Files.exists(profile) || Files.exists(privateKeyPath) || Files.exists(publicKeyPath)
+                || Files.exists(seedHashPath) || Files.exists(previous());
     }
 
-    public boolean hasSeedHash() {
-        return Files.exists(seedHashPath);
+    public LocalIdentity loadOrCreateIdentity() {
+        return identityExists() ? loadIdentity() : createFromSeedPhrase(SeedPhrase.generate());
     }
 
-    public boolean verifySeedPhrase(SeedPhrase seedPhrase) {
-        if (!hasSeedHash()) {
-            return false;
-        }
+    public LocalIdentity createFromSeedPhrase(SeedPhrase phrase) {
+        return createFromSeedPhrase(phrase,new char[0]);
+    }
+
+    public synchronized LocalIdentity createFromSeedPhrase(SeedPhrase phrase, char[] password) {
+        if (identityExists()) throw new IdentityException("A profile exists. Use Restore to change it.");
+        return restoreFromSeedPhrase(phrase,password);
+    }
+
+    private Path previous() { return profile.resolveSibling("identity-previous.json"); }
+
+    public LocalIdentity restoreFromSeedPhrase(SeedPhrase phrase) {
+        return restoreFromSeedPhrase(phrase,new char[0]);
+    }
+
+    public synchronized LocalIdentity restoreFromSeedPhrase(SeedPhrase phrase,char[] password) {
+        var identity = DeterministicIdentity.deriveFromSeedPhrase(phrase);
+        byte[] encoded = encode(identity, hashSeed(phrase.toSeed()));
+        if (password.length > 0) encoded = protect(encoded,password);
         try {
-            byte[] storedHash = Files.readAllBytes(seedHashPath);
-            byte[] providedHash = hashSeed(seedPhrase.toSeed());
-            return Arrays.equals(storedHash, providedHash);
-        } catch (IOException e) {
-            return false;
-        }
-    }
-
-    private LocalIdentity loadIdentity() {
-        try {
-            byte[] privateKeyBytes = Files.readAllBytes(privateKeyPath);
-            byte[] publicKeyBytes = Files.readAllBytes(publicKeyPath);
-
-            KeyFactory keyFactory = KeyFactory.getInstance(KEY_ALGORITHM);
-
-            if (privateKeyBytes.length > 0 && privateKeyBytes[0] != 0x30) {
-                if (!hasSeedHash()) {
-                    throw new IdentityException("Encrypted private key but no seed hash for decryption");
+            var candidate = unlock(encoded,password);
+            if (!identity.getFingerprint().equals(candidate.getFingerprint())) throw new IOException("Verification failed");
+            if (Files.exists(profile)) {
+                byte[] old = Files.readAllBytes(profile);
+                try {
+                    if (!locked(old)) read(old);
+                    Filesafe.write(previous(), old, true);
+                } catch (IdentityException invalid) {
+                    Filesafe.write(anonetDirectory.resolve("damaged-" + System.nanoTime() + ".json"), old, false);
                 }
-                byte[] seedHash = Files.readAllBytes(seedHashPath);
-                privateKeyBytes = decryptPrivateKey(privateKeyBytes, seedHash);
-            } else if (privateKeyBytes.length > 0 && privateKeyBytes[0] == 0x30 && hasSeedHash()) {
-                LOG.warn("Legacy unencrypted private key detected, re-encrypting");
-                byte[] seedHash = Files.readAllBytes(seedHashPath);
-                byte[] encrypted = encryptPrivateKey(privateKeyBytes, seedHash);
-                Files.write(privateKeyPath, encrypted);
             }
-
-            PKCS8EncodedKeySpec privateKeySpec = new PKCS8EncodedKeySpec(privateKeyBytes);
-            PrivateKey privateKey = keyFactory.generatePrivate(privateKeySpec);
-
-            X509EncodedKeySpec publicKeySpec = new X509EncodedKeySpec(publicKeyBytes);
-            PublicKey publicKey = keyFactory.generatePublic(publicKeySpec);
-
-            return new LocalIdentity(publicKey, privateKey);
+            Filesafe.write(profile, encoded, true);
+            LocalIdentity saved = loadIdentity(password);
+            if (!saved.getFingerprint().equals(identity.getFingerprint())) throw new IOException("Profile changed");
+            return saved;
         } catch (IOException e) {
-            LOG.error("Failed to read identity files", e);
-            throw new IdentityException("Failed to read identity files", e);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IdentityException("Key algorithm not supported", e);
-        } catch (InvalidKeySpecException e) {
-            throw new IdentityException("Invalid key specification", e);
+            throw new IdentityException("Unable to save identity. Check the profile folder.", e);
         }
     }
 
-    private LocalIdentity createAndPersistIdentity() {
+    // The profile supports automatic unlock under this OS account. A portable backup
+    // uses an independent password. Never export this bundle as a backup.
+    private byte[] encode(LocalIdentity identity, byte[] hash) {
+        var data = new JsonObject();
+        var base = Base64.getEncoder();
+        data.addProperty("version", 2);
+        data.addProperty("key", base.encodeToString(encryptPrivateKey(identity.getPrivateKey().getEncoded(), hash)));
+        data.addProperty("public", base.encodeToString(identity.getPublicKey().getEncoded()));
+        data.addProperty("unlock", base.encodeToString(hash));
+        return data.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private LocalIdentity read(byte[] bytes) {
         try {
-            SeedPhrase seedPhrase = SeedPhrase.generate();
-            LocalIdentity identity = DeterministicIdentity.deriveFromSeedPhrase(seedPhrase);
-            persistIdentityWithSeed(identity, seedPhrase);
-            return identity;
+            var data = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
+            if (data.get("version").getAsInt() != 2) throw new IOException();
+            var base = Base64.getDecoder();
+            byte[] decrypted = decryptPrivateKey(base.decode(data.get("key").getAsString()), base.decode(data.get("unlock").getAsString()));
+            return checked(decrypted, base.decode(data.get("public").getAsString()));
         } catch (Exception e) {
-            throw new IdentityException("Failed to create identity", e);
+            throw new IdentityException("Cannot open the profile. Recover it from a verified backup.", e);
         }
     }
 
-    private void persistIdentityWithSeed(LocalIdentity identity, SeedPhrase seedPhrase) {
+    private LocalIdentity checked(byte[] privateBytes, byte[] publicBytes) throws GeneralSecurityException {
+        var factory = KeyFactory.getInstance(KEY_ALGORITHM);
+        PrivateKey secret = factory.generatePrivate(new PKCS8EncodedKeySpec(privateBytes));
+        PublicKey key = factory.generatePublic(new X509EncodedKeySpec(publicBytes));
+        Signature proof = Signature.getInstance("SHA256withECDSA");
+        proof.initSign(secret);
+        proof.update(publicBytes);
+        byte[] signature = proof.sign();
+        proof.initVerify(key);
+        proof.update(publicBytes);
+        if (!proof.verify(signature)) throw new InvalidKeyException("Identity key pair does not match");
+        return new LocalIdentity(key, secret);
+    }
+
+    private static final String LOCKED = "anonet-local-profile-3";
+
+    private boolean locked(byte[] bytes) {
         try {
-            Files.createDirectories(anonetDirectory);
-
-            byte[] privateKeyBytes = identity.getPrivateKey().getEncoded();
-            byte[] publicKeyBytes = identity.getPublicKey().getEncoded();
-            byte[] seedHash = hashSeed(seedPhrase.toSeed());
-
-            byte[] encryptedPrivateKey = encryptPrivateKey(privateKeyBytes, seedHash);
-
-            Files.write(privateKeyPath, encryptedPrivateKey);
-            Files.write(publicKeyPath, publicKeyBytes);
-            Files.write(seedHashPath, seedHash);
-
-            LOG.info("Identity persisted to %s", anonetDirectory);
-        } catch (IOException e) {
-            throw new IdentityException("Failed to persist identity", e);
-        }
+            var data = JsonParser.parseString(new String(bytes,StandardCharsets.UTF_8)).getAsJsonObject();
+            return LOCKED.equals(data.get("version").getAsString());
+        } catch (RuntimeException e) { return false; }
     }
 
-    public void deleteIdentity() {
-        LOG.warn("Deleting identity files");
+    public boolean requiresPassword() {
+        try { return Files.exists(profile) && locked(Files.readAllBytes(profile)); }
+        catch (IOException e) { throw new IdentityException("Cannot read the active profile.",e); }
+    }
+
+    private byte[] protect(byte[] encoded, char[] password) {
+        if (password.length < 12) throw new IdentityException("Use at least 12 characters for this device password.");
         try {
-            Files.deleteIfExists(privateKeyPath);
-            Files.deleteIfExists(publicKeyPath);
-            Files.deleteIfExists(seedHashPath);
-        } catch (IOException e) {
-            throw new IdentityException("Failed to delete identity", e);
+            var random = new SecureRandom();
+            byte[] salt = random.generateSeed(16);
+            byte[] iv = random.generateSeed(12);
+            var cipher = IdentityBackup.cipher(Cipher.ENCRYPT_MODE,password,salt,iv,LOCKED);
+            var base = Base64.getEncoder();
+            var data = new JsonObject();
+            data.addProperty("version", LOCKED);
+            data.addProperty("salt",base.encodeToString(salt));
+            data.addProperty("iv",base.encodeToString(iv));
+            data.addProperty("data",base.encodeToString(cipher.doFinal(encoded)));
+            return data.toString().getBytes(StandardCharsets.UTF_8);
+        } catch (GeneralSecurityException e) {
+            throw new IdentityException("Unable to protect the active profile.",e);
+        } finally { Arrays.fill(encoded,(byte)0); }
+    }
+
+    private LocalIdentity unlock(byte[] bytes,char[] password) {
+        if (!locked(bytes)) return read(bytes);
+        try {
+            var data = JsonParser.parseString(new String(bytes,StandardCharsets.UTF_8)).getAsJsonObject();
+            var base = Base64.getDecoder();
+            var cipher = IdentityBackup.cipher(Cipher.DECRYPT_MODE,password,
+                    base.decode(data.get("salt").getAsString()),base.decode(data.get("iv").getAsString()),LOCKED);
+            byte[] plain = cipher.doFinal(base.decode(data.get("data").getAsString()));
+            try { return read(plain); }
+            finally { Arrays.fill(plain,(byte)0); }
+        } catch (Exception e) {
+            throw new IdentityException("Cannot unlock this profile. Check the password or restore your identity.",e);
         }
     }
 
-    public Path getAnonetDirectory() {
-        return anonetDirectory;
+    public synchronized void protectProfile(LocalIdentity active,char[] password) {
+        if (requiresPassword()) throw new IdentityException("Profile already protected.");
+        if (!active.getFingerprint().equals(loadIdentity().getFingerprint()))
+            throw new IdentityException("The active identity has changed. Reopen Anonet.");
+        byte[] hash = new byte[32];
+        new SecureRandom().nextBytes(hash);
+        byte[] protectedBytes = protect(encode(active,hash),password);
+        var checked = unlock(protectedBytes,password);
+        if (!checked.getFingerprint().equals(active.getFingerprint())) throw new IdentityException("Verification failed.");
+        try { Filesafe.write(profile,protectedBytes,true); }
+        catch (IOException e) { throw new IdentityException("Could not save the protected profile.",e); }
     }
 
-    public String getIdentityInfo() {
-        if (!identityExists()) {
-            return "No identity found";
+    public LocalIdentity loadIdentity() { return loadIdentity(new char[0]); }
+
+    public LocalIdentity loadIdentity(char[] password) {
+        try {
+            if (Files.exists(profile)) return unlock(Files.readAllBytes(profile),password);
+            if (Files.exists(previous())) throw new IOException("Active profile missing");
+            byte[] secret = Files.readAllBytes(privateKeyPath);
+            byte[] key = Files.readAllBytes(publicKeyPath);
+            if (Files.exists(seedHashPath)) {
+                try {
+                    return checked(decryptPrivateKey(secret, Files.readAllBytes(seedHashPath)), key);
+                } catch (IdentityException legacy) {
+                    // Try a complete legacy PKCS8 parse without mutating either file.
+                }
+            }
+            return checked(secret, key);
+        } catch (GeneralSecurityException | IOException e) {
+            throw new IdentityException("Incomplete or invalid profile. Restore your original identity.", e);
         }
-        LocalIdentity identity = loadIdentity();
-        return "Fingerprint: " + identity.getFormattedFingerprint() + "\n" +
-               "Seed backup: " + (hasSeedHash() ? "Available" : "Not available");
     }
+
+    public Path getAnonetDirectory() { return anonetDirectory; }
 
     private byte[] encryptPrivateKey(byte[] pkcs8Bytes, byte[] seedHash) {
         try {

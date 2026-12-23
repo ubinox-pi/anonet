@@ -25,10 +25,10 @@ import java.util.Arrays;
 public final class OnionProtocol {
 
     public static final int CELL_SIZE = 514;
-    public static final int PAYLOAD_SIZE = 509;
+    public static final int PAYLOAD_SIZE = CELL_SIZE - 7;
     public static final int CIRCUIT_ID_SIZE = 4;
     public static final int COMMAND_SIZE = 1;
-    public static final int HEADER_SIZE = CIRCUIT_ID_SIZE + COMMAND_SIZE;
+    public static final int HEADER_SIZE = CIRCUIT_ID_SIZE + COMMAND_SIZE + Short.BYTES;
 
     public enum Command {
         CREATE(0x01),
@@ -100,7 +100,7 @@ public final class OnionProtocol {
             if (payload.length > PAYLOAD_SIZE) {
                 throw new OnionException("Payload too large: " + payload.length);
             }
-            this.payload = Arrays.copyOf(payload, PAYLOAD_SIZE);
+            this.payload = payload.clone();
         }
 
         public int getCircuitId() {
@@ -119,6 +119,7 @@ public final class OnionProtocol {
             ByteBuffer buffer = ByteBuffer.allocate(CELL_SIZE);
             buffer.putInt(circuitId);
             buffer.put((byte) command.getCode());
+            buffer.putShort((short)payload.length);
             buffer.put(payload);
             return buffer.array();
         }
@@ -130,7 +131,9 @@ public final class OnionProtocol {
             ByteBuffer buffer = ByteBuffer.wrap(data);
             int circuitId = buffer.getInt();
             Command command = Command.fromCode(buffer.get() & 0xFF);
-            byte[] payload = new byte[PAYLOAD_SIZE];
+            int length = Short.toUnsignedInt(buffer.getShort());
+            if (length > PAYLOAD_SIZE) throw new OnionException("Invalid cell length");
+            byte[] payload = new byte[length];
             buffer.get(payload);
             return new OnionCell(circuitId, command, payload);
         }
@@ -160,16 +163,15 @@ public final class OnionProtocol {
         }
 
         public byte[] toPayload() {
-            ByteBuffer buffer = ByteBuffer.allocate(PAYLOAD_SIZE);
+            if (data.length > PAYLOAD_SIZE - 11 || streamId < 0 || streamId > 65535)
+                throw new OnionException("Invalid relay payload");
+            ByteBuffer buffer = ByteBuffer.allocate(11 + data.length);
             buffer.put((byte) relayCommand.getCode());
             buffer.putShort((short) 0);
             buffer.putShort((short) streamId);
             buffer.putInt(0);
             buffer.putShort((short) data.length);
             buffer.put(data);
-            while (buffer.position() < PAYLOAD_SIZE) {
-                buffer.put((byte) 0);
-            }
             return buffer.array();
         }
 
@@ -180,7 +182,8 @@ public final class OnionProtocol {
             int streamId = buffer.getShort() & 0xFFFF;
             buffer.getInt();
             int dataLen = buffer.getShort() & 0xFFFF;
-            byte[] data = new byte[Math.min(dataLen, buffer.remaining())];
+            if (dataLen != buffer.remaining()) throw new OnionException("Invalid relay data length");
+            byte[] data = new byte[dataLen];
             buffer.get(data);
             return new RelayCell(relayCommand, streamId, data);
         }

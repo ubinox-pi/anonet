@@ -55,9 +55,9 @@ public final class KBucket {
             int existingIndex = findContactIndex(contact.getNodeId());
             if (existingIndex >= 0) {
                 // Move to end (most recently seen)
-                DhtContact existing = contacts.remove(existingIndex);
-                existing.updateLastSeen();
-                contacts.add(existing);
+                contacts.remove(existingIndex);
+                contact.updateLastSeen();
+                contacts.add(contact);
                 lastUpdated = Instant.now();
                 return Optional.empty();
             }

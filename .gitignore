@@ -48,3 +48,9 @@ build/
 /ANONET_PROGRESS_PPT_PROMPT.md
 .gitignore
 /PPT_GENERATION_PROMPT.md
+
+# Relay deployment material
+*.p12
+*.pfx
+.env
+relay-password.txt

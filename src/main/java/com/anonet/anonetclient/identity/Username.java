@@ -46,7 +46,7 @@ public record Username(String displayName, String discriminator) {
         if (fingerprint == null || fingerprint.length() < 8) {
             throw new IllegalArgumentException("Fingerprint too short for discriminator");
         }
-        String discriminator = fingerprint.replaceAll("[^A-F0-9]", "").substring(0, 8).toUpperCase();
+        String discriminator = fingerprint.replace(":", "").substring(0, 8).toUpperCase(java.util.Locale.ROOT);
         return new Username(displayName, discriminator);
     }
 
@@ -61,7 +61,7 @@ public record Username(String displayName, String discriminator) {
         }
 
         String displayName = usernameString.substring(0, separatorIndex);
-        String discriminator = usernameString.substring(separatorIndex + 1);
+        String discriminator = usernameString.substring(separatorIndex + 1).toUpperCase(java.util.Locale.ROOT);
 
         return new Username(displayName, discriminator);
     }

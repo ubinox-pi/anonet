@@ -30,9 +30,35 @@ public final class LogStorage {
 
     private static final int DEFAULT_MAX_ENTRIES = 10000;
 
-    private final List<LogEntry> entries;
+    private final java.util.ArrayDeque<LogEntry> entries;
     private final List<Consumer<LogEntry>> listeners;
     private final int maxEntries;
+    private volatile long revision;
+
+    public long revision() { return revision; }
+
+    /** Newest first. Detailed developer messages never enter the UI or its filters. */
+    public synchronized List<LogEntry> sessionEvents() {
+        var result = new ArrayList<LogEntry>();
+        var iterator = entries.descendingIterator();
+        while (iterator.hasNext()) {
+            var entry = iterator.next();
+            if (entry.isAppEvent()) result.add(entry);
+        }
+        return List.copyOf(result);
+    }
+
+
+    public static List<LogEntry> matchEvents(List<LogEntry> snapshot, LogLevel exactLevel, String query) {
+        var term = query.strip().toLowerCase(java.util.Locale.ROOT);
+        return snapshot.stream()
+                .filter(LogEntry::isAppEvent)
+                .filter(e -> exactLevel == null || e.getLevel() == exactLevel)
+                .filter(e -> term.isEmpty() || e.getSource().toLowerCase(java.util.Locale.ROOT).contains(term)
+                        || e.getMessage().toLowerCase(java.util.Locale.ROOT).contains(term)
+                        || e.getLevel().getLabel().toLowerCase(java.util.Locale.ROOT).contains(term))
+                .toList();
+    }
 
     public LogStorage() {
         this(DEFAULT_MAX_ENTRIES);
@@ -40,24 +66,25 @@ public final class LogStorage {
 
     public LogStorage(int maxEntries) {
         this.maxEntries = maxEntries;
-        this.entries = new CopyOnWriteArrayList<>();
+        this.entries = new java.util.ArrayDeque<>();
         this.listeners = new CopyOnWriteArrayList<>();
     }
 
     public void add(LogEntry entry) {
-        entries.add(entry);
-        while (entries.size() > maxEntries) {
-            entries.remove(0);
+        synchronized (this) {
+            entries.addLast(entry);
+            revision++;
+            if (entries.size() > maxEntries) entries.removeFirst();
         }
         notifyListeners(entry);
     }
 
-    public List<LogEntry> getAll() {
+    public synchronized List<LogEntry> getAll() {
         return Collections.unmodifiableList(new ArrayList<>(entries));
     }
 
     public List<LogEntry> filter(Predicate<LogEntry> predicate) {
-        return entries.stream()
+        return getAll().stream()
                 .filter(predicate)
                 .collect(Collectors.toList());
     }
@@ -81,23 +108,24 @@ public final class LogStorage {
     }
 
     public List<LogEntry> search(String query, LogLevel minLevel, String sourceFilter) {
-        String lowerQuery = query != null ? query.toLowerCase() : "";
+        String lowerQuery = query != null ? query.toLowerCase(java.util.Locale.ROOT) : "";
         String lowerSource = sourceFilter != null ? sourceFilter.toLowerCase() : "";
 
-        return entries.stream()
+        return getAll().stream()
                 .filter(e -> e.getLevel().isEnabled(minLevel))
                 .filter(e -> lowerSource.isEmpty() || e.getSource().toLowerCase().contains(lowerSource))
                 .filter(e -> lowerQuery.isEmpty() ||
-                        e.getMessage().toLowerCase().contains(lowerQuery) ||
-                        e.getSource().toLowerCase().contains(lowerQuery))
+                        e.getMessage().toLowerCase(java.util.Locale.ROOT).contains(lowerQuery) ||
+                        e.getSource().toLowerCase(java.util.Locale.ROOT).contains(lowerQuery))
                 .collect(Collectors.toList());
     }
 
-    public void clear() {
+    public synchronized void clear() {
         entries.clear();
+        revision++;
     }
 
-    public int size() {
+    public synchronized int size() {
         return entries.size();
     }
 
@@ -119,7 +147,7 @@ public final class LogStorage {
     }
 
     public List<String> getUniqueSources() {
-        return entries.stream()
+        return getAll().stream()
                 .map(LogEntry::getSource)
                 .distinct()
                 .sorted()

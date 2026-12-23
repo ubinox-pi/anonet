@@ -20,90 +20,76 @@ are permitted provided that the following conditions are met:
 
 package com.anonet.anonetclient.relay;
 
-import com.anonet.anonetclient.identity.IdentityManager;
-import com.anonet.anonetclient.identity.LocalIdentity;
-import com.anonet.anonetclient.logging.AnonetLogger;
-import com.anonet.anonetclient.onion.OnionRelay;
-import com.anonet.anonetclient.security.RateLimiter;
-import com.anonet.anonetclient.transfer.FileTransferService;
+import java.io.*;
+import java.net.*;
+import java.nio.file.*;
+import java.security.KeyStore;
+import java.util.Arrays;
+import java.util.concurrent.Semaphore;
+import javax.net.ssl.*;
 
-import java.nio.file.Path;
-import java.nio.file.Paths;
-
+/** A headless forwarder. It has no user identity, download folder or file receiver. */
 public final class RelayServerMain {
+    private RelayServerMain() {}
 
-    private static final AnonetLogger LOG = AnonetLogger.get(RelayServerMain.class);
-
-    public static void main(String[] args) {
-        int relayPort = RelayProtocol.RELAY_PORT;
-
-        if (args.length > 0) {
-            try {
-                relayPort = Integer.parseInt(args[0]);
-            } catch (NumberFormatException e) {
-                System.err.println("Invalid port: " + args[0]);
-                System.err.println("Usage: java -cp anonet-client.jar com.anonet.anonetclient.relay.RelayServerMain [relay-port]");
-                System.exit(1);
-            }
+    public static void main(String[] args) throws Exception {
+        if (args.length == 1 && "--check".equals(args[0])) {
+            tlsContext();
+            System.out.println("TLS key material loaded. No listening socket opened.");
+            return;
         }
+        if (args.length > 2 || (args.length == 2 && !"--local".equals(args[1])))
+            throw new IllegalArgumentException("Usage: [port [--local]] or --check");
+        int port = args.length == 0 ? 51822 : Integer.parseInt(args[0]);
+        boolean local = args.length == 2 && "--local".equals(args[1]);
+        try (ServerSocket server = local ? new ServerSocket(port, 64, InetAddress.getByName("127.0.0.1"))
+                : tlsContext().getServerSocketFactory().createServerSocket(port)) {
+            System.out.println("Anonet relay listening on " + server.getLocalPort() + (local ? " (loopback)" : " (TLS)"));
+            serve(server);
+        }
+    }
 
-        LOG.info("========================================");
-        LOG.info("ANONET NODE SERVER (Headless)");
-        LOG.info("========================================");
+    static SSLContext tlsContext() throws Exception {
+        String path = System.getenv("ANONET_KEYSTORE");
+        String credential = System.getenv("ANONET_KEYSTORE_PASSWORD");
+        String file = System.getenv("ANONET_KEYSTORE_PASSWORD_FILE");
+        if (file != null) credential = Files.readString(Path.of(file)).stripTrailing();
+        if (path == null || credential == null || credential.isBlank())
+            throw new IllegalArgumentException("Set ANONET_KEYSTORE and ANONET_KEYSTORE_PASSWORD for public TLS");
+        char[] password = credential.toCharArray();
+        try (InputStream in = Files.newInputStream(Path.of(path))) {
+            KeyStore keys = KeyStore.getInstance("PKCS12");
+            keys.load(in, password);
+            boolean available = false;
+            for (String alias : java.util.Collections.list(keys.aliases())) {
+                if (keys.isKeyEntry(alias) && keys.getCertificate(alias) instanceof java.security.cert.X509Certificate cert) {
+                    cert.checkValidity();
+                    available = true;
+                }
+            }
+            if (!available) throw new java.security.KeyStoreException("No server key and certificate in keystore");
+            var managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            managers.init(keys, password);
+            SSLContext tls = SSLContext.getInstance("TLS");
+            tls.init(managers.getKeyManagers(), null, null);
+            return tls;
+        } finally { Arrays.fill(password, ' '); }
+    }
 
-        IdentityManager identityManager = new IdentityManager();
-        LocalIdentity identity = identityManager.loadOrCreateIdentity();
-        LOG.info("Identity loaded: %s", identity.getFingerprint());
-
-        RelayNode relayNode = new RelayNode(relayPort);
-        relayNode.setStatusCallback(status -> LOG.info("[Relay] %s", status));
-
-        OnionRelay onionRelay = new OnionRelay(identity);
-        onionRelay.setStatusCallback(status -> LOG.info("[Onion] %s", status));
-
-        Path downloadDir = Paths.get(System.getProperty("user.home"), ".anonet", "downloads");
-        boolean dir = downloadDir.toFile().mkdirs();
-        FileTransferService transferService = new FileTransferService(identity, downloadDir);
-        transferService.setTrustChecker(_ -> true);
-        transferService.setReceiverRateLimiter(new RateLimiter(10, 1));
-
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            LOG.info("Shutdown signal received");
-            try { relayNode.close(); } catch (Exception ignored) {}
-            try { onionRelay.close(); } catch (Exception ignored) {}
-            transferService.shutdown();
-            LOG.info("All services stopped");
-        }));
-
-        try {
-            relayNode.start();
-            LOG.info("Relay server started on port %d", relayNode.getActualPort());
-
-            onionRelay.start();
-            LOG.info("Onion relay started on port %d", OnionRelay.DEFAULT_PORT);
-
-            transferService.startReceiver(
-                    progress -> LOG.debug("[Transfer] %.0f%% (%d/%d bytes)",
-                            progress.getPercentage(), progress.getBytesTransferred(), progress.getTotalBytes()),
-                    file -> LOG.info("[Transfer] File received: %s", file.getName())
-            );
-            LOG.info("File transfer receiver started");
-
-            LOG.info("========================================");
-            LOG.info("ANONET NODE SERVER RUNNING");
-            LOG.info("  Identity:  %s", identity.getFingerprint());
-            LOG.info("  Relay:     port %d (TCP)", relayNode.getActualPort());
-            LOG.info("  Onion:     port %d (TCP)", OnionRelay.DEFAULT_PORT);
-            LOG.info("  Transfer:  port %d (TCP)", transferService.getReceiverPort());
-            LOG.info("  Downloads: %s", downloadDir);
-            LOG.info("  Protocol:  ANONET Relay v%s", RelayProtocol.PROTOCOL_VERSION);
-            LOG.info("========================================");
-            LOG.info("Press Ctrl+C to stop");
-
-            Thread.currentThread().join();
-        } catch (Exception e) {
-            LOG.error("Server failed: %s", e.getMessage());
-            System.exit(1);
+    public static void serve(ServerSocket server) throws IOException {
+        var hub = new RelayHub();
+        var capacity = new Semaphore(512);
+        while (!server.isClosed()) {
+            Socket socket = server.accept();
+            if (!capacity.tryAcquire()) { socket.close(); continue; }
+            Thread.startVirtualThread(() -> {
+                try (socket) {
+                    socket.setTcpNoDelay(true);
+                    hub.handle(socket);
+                } catch (Exception ignored) {
+                    // Malformed, timed-out or disconnected clients affect only their own stream.
+                } finally { capacity.release(); }
+            });
         }
     }
 }

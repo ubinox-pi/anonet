@@ -36,13 +36,14 @@ public final class KnownPeersStore {
     public KnownPeersStore(Path anonetDir) {
         this.storePath = anonetDir.resolve("known_peers.json");
         this.peers = new ConcurrentHashMap<>();
+        load();
     }
 
     public boolean isKnown(String fingerprint) {
         return peers.containsKey(fingerprint);
     }
 
-    public void addPeer(String fingerprint) {
+    public synchronized void addPeer(String fingerprint) {
         long now = System.currentTimeMillis();
         PeerRecord existing = peers.get(fingerprint);
         if (existing != null) {
@@ -63,17 +64,17 @@ public final class KnownPeersStore {
             parseJson(json);
             LOG.info("Loaded %d known peers", peers.size());
         } catch (IOException e) {
-            LOG.warn("Failed to load known peers: %s", e.getMessage());
+            com.anonet.anonetclient.logging.AppEvent.PEERS_UNREADABLE.record();
         }
     }
 
-    public void save() {
+    public synchronized void save() {
         try {
             Files.createDirectories(storePath.getParent());
             String json = toJson();
-            Files.writeString(storePath, json, StandardCharsets.UTF_8);
+            com.anonet.anonetclient.storage.Filesafe.write(storePath, json.getBytes(StandardCharsets.UTF_8), true);
         } catch (IOException e) {
-            LOG.warn("Failed to save known peers: %s", e.getMessage());
+            com.anonet.anonetclient.logging.AppEvent.PEERS_UNSAVED.record();
         }
     }
 

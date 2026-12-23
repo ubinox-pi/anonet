@@ -56,6 +56,8 @@ public final class FileChunk {
         ByteBuffer buffer = ByteBuffer.wrap(bytes);
         int chunkIndex = buffer.getInt();
         int dataLength = buffer.getInt();
+        if (dataLength < 1 || dataLength > TransferProtocol.CHUNK_SIZE || dataLength != buffer.remaining())
+            throw new IllegalArgumentException("Invalid file chunk length");
         byte[] data = new byte[dataLength];
         buffer.get(data);
         return new FileChunk(chunkIndex, data);

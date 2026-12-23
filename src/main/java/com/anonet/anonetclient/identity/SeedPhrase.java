@@ -34,7 +34,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * BIP39-compatible mnemonic seed phrase generation and validation.
+ * Anonet v1 (fixed 2048-word vocabulary) mnemonic seed phrase generation and validation.
  * Generates 12-word mnemonic phrases for deterministic identity recovery.
  */
 public final class SeedPhrase {
@@ -60,7 +60,7 @@ public final class SeedPhrase {
     }
 
     public static SeedPhrase generate() {
-        LOG.info("Generating new BIP39 seed phrase");
+        LOG.info("Generating new Anonet seed phrase");
         SecureRandom random = new SecureRandom();
         byte[] entropy = new byte[ENTROPY_BYTES];
         random.nextBytes(entropy);
@@ -96,7 +96,7 @@ public final class SeedPhrase {
     }
 
     public static SeedPhrase fromWords(String mnemonic) {
-        List<String> words = Arrays.stream(mnemonic.toLowerCase().trim().split("\\s+"))
+        List<String> words = Arrays.stream(mnemonic.toLowerCase(java.util.Locale.ROOT).trim().split("\\s+"))
                 .collect(Collectors.toList());
         return fromWords(words);
     }
@@ -112,9 +112,9 @@ public final class SeedPhrase {
 
         StringBuilder bitString = new StringBuilder();
         for (String word : words) {
-            int index = wordlistList.indexOf(word.toLowerCase());
+            int index = wordlistList.indexOf(word.toLowerCase(java.util.Locale.ROOT));
             if (index == -1) {
-                throw new IllegalArgumentException("Invalid word: " + word);
+                throw new IllegalArgumentException("Unknown recovery word");
             }
             bitString.append(String.format("%11s", Integer.toBinaryString(index)).replace(' ', '0'));
         }

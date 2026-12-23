@@ -22,7 +22,6 @@ package com.anonet.anonetclient.publicnet;
 import com.anonet.anonetclient.crypto.session.SecureChannel;
 import com.anonet.anonetclient.logging.AnonetLogger;
 
-import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.net.DatagramSocket;
@@ -38,7 +37,7 @@ public final class UdpChannel implements Closeable {
 
     private static final AnonetLogger LOG = AnonetLogger.get(UdpChannel.class);
 
-    private final DatagramSocket socket;
+    private final ReliableUdp.Port socket;
     private final InetSocketAddress remoteAddress;
     private final ReliableUdp reliableUdp;
     private final BlockingQueue<byte[]> receiveQueue;
@@ -48,10 +47,14 @@ public final class UdpChannel implements Closeable {
     private Consumer<String> statusCallback;
 
     public UdpChannel(DatagramSocket socket, InetSocketAddress remoteAddress) {
+        this(new ReliableUdp.SocketPort(socket),remoteAddress);
+    }
+
+    UdpChannel(ReliableUdp.Port socket, InetSocketAddress remoteAddress) {
         this.socket = socket;
         this.remoteAddress = remoteAddress;
         this.reliableUdp = new ReliableUdp(socket, remoteAddress);
-        this.receiveQueue = new LinkedBlockingQueue<>();
+        this.receiveQueue = new LinkedBlockingQueue<>(32);
         this.closed = new AtomicBoolean(false);
 
         reliableUdp.setDataCallback(this::onDataReceived);
@@ -79,7 +82,7 @@ public final class UdpChannel implements Closeable {
     public boolean connect() throws IOException {
         boolean connected = reliableUdp.connect();
         if (connected) {
-            LOG.info("UDP channel connected to %s", remoteAddress);
+            LOG.debug("UDP channel connected");
             startReceiveThread();
         }
         return connected;
@@ -120,37 +123,22 @@ public final class UdpChannel implements Closeable {
     }
 
     public byte[] receive() throws InterruptedException {
-        byte[] data = receiveQueue.take();
-        return decryptIfNeeded(data);
+        return receive(Long.MAX_VALUE,TimeUnit.NANOSECONDS);
     }
 
     public byte[] receive(long timeout, TimeUnit unit) throws InterruptedException {
-        byte[] data = receiveQueue.poll(timeout, unit);
-        if (data == null) {
-            return null;
-        }
-        return decryptIfNeeded(data);
+        long started = System.nanoTime();
+        long remaining = unit.toNanos(timeout);
+        do {
+            var data = receiveQueue.poll(Math.min(remaining,250_000_000L),TimeUnit.NANOSECONDS);
+            if (data != null) return decryptIfNeeded(data);
+            remaining = unit.toNanos(timeout) - (System.nanoTime() - started);
+        } while (isConnected() && remaining > 0);
+        return null;
     }
 
     public byte[] receiveAll(long timeout, TimeUnit unit) throws InterruptedException {
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-
-        byte[] first = receiveQueue.poll(timeout, unit);
-        if (first == null) {
-            return null;
-        }
-        buffer.write(decryptIfNeeded(first), 0, first.length);
-
-        while (true) {
-            byte[] next = receiveQueue.poll(100, TimeUnit.MILLISECONDS);
-            if (next == null) {
-                break;
-            }
-            byte[] decrypted = decryptIfNeeded(next);
-            buffer.write(decrypted, 0, decrypted.length);
-        }
-
-        return buffer.toByteArray();
+        return receive(timeout,unit);
     }
 
     public boolean isConnected() {
@@ -190,7 +178,8 @@ public final class UdpChannel implements Closeable {
             while (!closed.get() && reliableUdp.isConnected()) {
                 try {
                     reliableUdp.processIncoming();
-                } catch (IOException e) {
+                } catch (IOException | RuntimeException e) {
+                    reliableUdp.close();
                     if (!closed.get()) {
                         notifyStatus("Receive error: " + e.getMessage());
                     }
@@ -202,7 +191,7 @@ public final class UdpChannel implements Closeable {
     }
 
     private void onDataReceived(byte[] data) {
-        receiveQueue.offer(data);
+        if (!receiveQueue.offer(data)) throw new IllegalStateException("Receive queue full");
     }
 
     private byte[] decryptIfNeeded(byte[] data) {

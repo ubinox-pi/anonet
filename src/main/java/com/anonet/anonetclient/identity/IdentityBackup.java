@@ -19,198 +19,98 @@
 
 package com.anonet.anonetclient.identity;
 
-import com.anonet.anonetclient.logging.AnonetLogger;
-
-import java.io.IOException;
+import com.anonet.anonetclient.storage.Filesafe;
+import com.google.gson.*;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
-import java.util.Base64;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.nio.file.*;
+import java.security.*;
+import java.util.*;
+import javax.crypto.*;
+import javax.crypto.spec.*;
 
-/**
- * Handles identity backup and restore operations.
- * Exports identity to JSON backup files and restores from seed phrases.
- */
+/** Password-protected exports. Version 1 JSON is accepted only for recovery. */
 public final class IdentityBackup {
-
-    private static final AnonetLogger LOG = AnonetLogger.get(IdentityBackup.class);
-
-    private static final String BACKUP_FILE_EXTENSION = ".anonet-identity";
-    private static final DateTimeFormatter TIMESTAMP_FORMAT =
-        DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss").withZone(ZoneId.systemDefault());
-
     private IdentityBackup() {}
+    private static final Base64.Encoder ENCODE = Base64.getEncoder();
+    private static final Base64.Decoder DECODE = Base64.getDecoder();
+    private static final String FORMAT = "anonet-backup-2";
+    private static final int ITERATIONS = 600_000;
+    public record Restored(String name, SeedPhrase phrase, LocalIdentity identity) {}
 
-    public static class BackupData {
-        public final String version;
-        public final long timestamp;
-        public final String displayName;
-        public final String seedPhrase;
-        public final String fingerprint;
-        public final String publicKeyBase64;
-
-        public BackupData(String displayName, String seedPhrase, String fingerprint, String publicKeyBase64) {
-            this.version = "1.0";
-            this.timestamp = System.currentTimeMillis();
-            this.displayName = displayName;
-            this.seedPhrase = seedPhrase;
-            this.fingerprint = fingerprint;
-            this.publicKeyBase64 = publicKeyBase64;
-        }
-
-        private BackupData(String version, long timestamp, String displayName,
-                          String seedPhrase, String fingerprint, String publicKeyBase64) {
-            this.version = version;
-            this.timestamp = timestamp;
-            this.displayName = displayName;
-            this.seedPhrase = seedPhrase;
-            this.fingerprint = fingerprint;
-            this.publicKeyBase64 = publicKeyBase64;
-        }
-
-        public String toJson() {
-            return "{\n" +
-                "  \"version\": \"" + version + "\",\n" +
-                "  \"timestamp\": " + timestamp + ",\n" +
-                "  \"displayName\": \"" + escapeJson(displayName) + "\",\n" +
-                "  \"seedPhrase\": \"" + escapeJson(seedPhrase) + "\",\n" +
-                "  \"fingerprint\": \"" + escapeJson(fingerprint) + "\",\n" +
-                "  \"publicKeyBase64\": \"" + escapeJson(publicKeyBase64) + "\"\n" +
-                "}";
-        }
-
-        public static BackupData fromJson(String json) {
-            String version = extractJsonString(json, "version");
-            long timestamp = extractJsonLong(json, "timestamp");
-            String displayName = extractJsonString(json, "displayName");
-            String seedPhrase = extractJsonString(json, "seedPhrase");
-            String fingerprint = extractJsonString(json, "fingerprint");
-            String publicKeyBase64 = extractJsonString(json, "publicKeyBase64");
-
-            return new BackupData(version, timestamp, displayName, seedPhrase, fingerprint, publicKeyBase64);
-        }
-
-        private static String escapeJson(String input) {
-            if (input == null) return "";
-            return input.replace("\\", "\\\\")
-                        .replace("\"", "\\\"")
-                        .replace("\n", "\\n")
-                        .replace("\r", "\\r")
-                        .replace("\t", "\\t");
-        }
-
-        private static String extractJsonString(String json, String key) {
-            Pattern pattern = Pattern.compile("\"" + key + "\"\\s*:\\s*\"([^\"\\\\]*(\\\\.[^\"\\\\]*)*)\"");
-            Matcher matcher = pattern.matcher(json);
-            if (matcher.find()) {
-                return matcher.group(1)
-                    .replace("\\\"", "\"")
-                    .replace("\\\\", "\\")
-                    .replace("\\n", "\n")
-                    .replace("\\r", "\r")
-                    .replace("\\t", "\t");
-            }
-            return "";
-        }
-
-        private static long extractJsonLong(String json, String key) {
-            Pattern pattern = Pattern.compile("\"" + key + "\"\\s*:\\s*(\\d+)");
-            Matcher matcher = pattern.matcher(json);
-            if (matcher.find()) {
-                return Long.parseLong(matcher.group(1));
-            }
-            return 0;
-        }
-    }
-
-    public static Path exportIdentity(LocalIdentity identity, SeedPhrase seedPhrase,
-                                      String displayName, Path exportDirectory) {
-        LOG.info("Exporting identity backup to %s", exportDirectory);
+    static Cipher cipher(int mode, char[] password, byte[] salt, byte[] iv, String format)
+            throws GeneralSecurityException {
+        if (salt.length != 16 || iv.length != 12) throw new GeneralSecurityException("Invalid backup");
+        var spec = new PBEKeySpec(password, salt, ITERATIONS, 256);
         try {
-            Files.createDirectories(exportDirectory);
-
-            String timestamp = TIMESTAMP_FORMAT.format(Instant.now());
-            String filename = displayName + "_" + timestamp + BACKUP_FILE_EXTENSION;
-            Path backupFile = exportDirectory.resolve(filename);
-
-            BackupData backupData = new BackupData(
-                displayName,
-                seedPhrase.getMnemonic(),
-                identity.getFingerprint(),
-                Base64.getEncoder().encodeToString(identity.getPublicKey().getEncoded())
-            );
-
-            String json = backupData.toJson();
-            Files.write(backupFile, json.getBytes(StandardCharsets.UTF_8));
-
-            LOG.info("Identity backup saved to %s", backupFile);
-            return backupFile;
-
-        } catch (IOException e) {
-            throw new IdentityException("Failed to export identity backup", e);
+            byte[] key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
+            try {
+                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                cipher.init(mode, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, iv));
+                cipher.updateAAD(format.getBytes(StandardCharsets.UTF_8));
+                return cipher;
+            } finally {
+                Arrays.fill(key, (byte) 0);
+            }
+        } finally {
+            spec.clearPassword();
         }
     }
 
-    public static Path exportIdentityToDesktop(LocalIdentity identity, SeedPhrase seedPhrase,
-                                               String displayName) {
-        Path desktopPath = getDesktopPath();
-        return exportIdentity(identity, seedPhrase, displayName, desktopPath);
-    }
-
-    public static BackupData importIdentity(Path backupFile) {
-        LOG.info("Importing identity backup from %s", backupFile);
+    public static Path exportIdentity(LocalIdentity active, SeedPhrase phrase, String name, Path path, char[] password) {
+        if (password.length < 12) throw new IllegalArgumentException("Use at least 12 characters for the backup password.");
+        if (!active.getFingerprint().equals(DeterministicIdentity.deriveFromSeedPhrase(phrase).getFingerprint()))
+            throw new IdentityException("Those words do not match the active identity.");
+        Username.fromFingerprint(name, active.getFingerprint());
         try {
-            if (!Files.exists(backupFile)) {
-                throw new IdentityException("Backup file does not exist: " + backupFile);
-            }
-
-            String json = Files.readString(backupFile, StandardCharsets.UTF_8);
-            BackupData backupData = BackupData.fromJson(json);
-
-            if (!"1.0".equals(backupData.version)) {
-                throw new IdentityException("Unsupported backup version: " + backupData.version);
-            }
-
-            if (backupData.seedPhrase == null || backupData.seedPhrase.isBlank()) {
-                throw new IdentityException("Backup file missing seed phrase");
-            }
-
-            if (!SeedPhrase.isValid(backupData.seedPhrase)) {
-                throw new IdentityException("Invalid seed phrase in backup file");
-            }
-
-            return backupData;
-
-        } catch (IOException e) {
-            throw new IdentityException("Failed to read backup file", e);
+            JsonObject data = new JsonObject();
+            data.addProperty("displayName", name);
+            data.addProperty("seedPhrase", phrase.getMnemonic());
+            data.addProperty("fingerprint", active.getFingerprint());
+            data.addProperty("publicKeyBase64", ENCODE.encodeToString(active.getPublicKey().getEncoded()));
+            var random = new SecureRandom();
+            byte[] salt = random.generateSeed(16);
+            byte[] iv = random.generateSeed(12);
+            byte[] ciphertext = cipher(Cipher.ENCRYPT_MODE, password, salt, iv, FORMAT)
+                    .doFinal(data.toString().getBytes(StandardCharsets.UTF_8));
+            JsonObject file = new JsonObject();
+            file.addProperty("version", FORMAT);
+            file.addProperty("salt", ENCODE.encodeToString(salt));
+            file.addProperty("iv", ENCODE.encodeToString(iv));
+            file.addProperty("data", ENCODE.encodeToString(ciphertext));
+            Filesafe.write(path, file.toString().getBytes(StandardCharsets.UTF_8), false);
+            return path;
+        } catch (FileAlreadyExistsException e) {
+            throw new IdentityException("That file already exists. Choose a new filename.", e);
+        } catch (Exception e) {
+            throw new IdentityException("Unable to save backup. Check the destination.", e);
         }
     }
 
-    public static LocalIdentity restoreFromBackup(Path backupFile) {
-        LOG.info("Restoring identity from backup file");
-        BackupData backupData = importIdentity(backupFile);
-        SeedPhrase seedPhrase = SeedPhrase.fromWords(backupData.seedPhrase);
-        return DeterministicIdentity.deriveFromSeedPhrase(seedPhrase);
-    }
-
-    public static LocalIdentity restoreFromSeedPhrase(String mnemonic) {
-        LOG.info("Restoring identity from seed phrase mnemonic");
-        SeedPhrase seedPhrase = SeedPhrase.fromWords(mnemonic);
-        return DeterministicIdentity.deriveFromSeedPhrase(seedPhrase);
-    }
-
-    public static boolean isBackupFile(Path file) {
-        return Files.isRegularFile(file) &&
-               file.getFileName().toString().endsWith(BACKUP_FILE_EXTENSION);
-    }
-
-    private static Path getDesktopPath() {
-        String userHome = System.getProperty("user.home");
-        return Path.of(userHome, "Desktop");
+    public static Restored read(Path path, char[] password) {
+        try {
+            if (Files.size(path) > 65536) throw new IdentityException("Invalid backup length.");
+            JsonObject data = JsonParser.parseString(Files.readString(path)).getAsJsonObject();
+            String version = data.get("version").getAsString();
+            if (FORMAT.equals(version)) {
+                byte[] bytes = cipher(Cipher.DECRYPT_MODE, password, DECODE.decode(data.get("salt").getAsString()),
+                        DECODE.decode(data.get("iv").getAsString()), FORMAT).doFinal(DECODE.decode(data.get("data").getAsString()));
+                data = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
+                Arrays.fill(bytes, (byte) 0);
+            } else if (!"1.0".equals(version) || password.length != 0) {
+                throw new IdentityException("For original unprotected backups leave the password empty.");
+            }
+            SeedPhrase words = SeedPhrase.fromWords(data.get("seedPhrase").getAsString());
+            LocalIdentity id = DeterministicIdentity.deriveFromSeedPhrase(words);
+            if (!id.getFingerprint().equalsIgnoreCase(data.get("fingerprint").getAsString()) ||
+                    !Arrays.equals(id.getPublicKey().getEncoded(), DECODE.decode(data.get("publicKeyBase64").getAsString())))
+                throw new IdentityException("Backup identity does not match its recovery words.");
+            String name = data.get("displayName").getAsString();
+            Username.fromFingerprint(name, id.getFingerprint());
+            return new Restored(name, words, id);
+        } catch (IdentityException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IdentityException("Cannot open the backup. Check the file and password.", e);
+        }
     }
 }

@@ -1,18 +1,14 @@
 FROM eclipse-temurin:25-jdk AS build
-
-WORKDIR /app
-COPY pom.xml .
-COPY src ./src
-COPY .mvn ./.mvn
-COPY mvnw .
-RUN chmod +x mvnw && ./mvnw clean package -DskipTests -q
+WORKDIR /build
+COPY src/main/java/com/ src/main/java/com/
+COPY scripts/build-relay.sh scripts/
+COPY LICENSE .
+RUN sh scripts/build-relay.sh
 
 FROM eclipse-temurin:25-jre
-
 WORKDIR /app
-COPY --from=build /app/target/anonet-client-1.0-SNAPSHOT.jar anonet-node.jar
-
-EXPOSE 51821 51822 51823
-
-ENTRYPOINT ["java", "--add-opens", "java.base/sun.misc=ALL-UNNAMED", "-cp", "anonet-node.jar", "com.anonet.anonetclient.relay.RelayServerMain"]
+COPY --from=build /build/target/anonet-relay.jar .
+USER 10001:10001
+EXPOSE 51822/tcp
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=65", "-jar", "/app/anonet-relay.jar"]
 CMD ["51822"]

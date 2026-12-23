@@ -19,236 +19,59 @@
 
 package com.anonet.anonetclient.transfer;
 
+import com.anonet.anonetclient.logging.AppEvent;
 import com.anonet.anonetclient.identity.LocalIdentity;
-import com.anonet.anonetclient.logging.AnonetLogger;
-import com.anonet.anonetclient.security.RateLimiter;
-
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.net.BindException;
-import java.net.ServerSocket;
+import java.io.*;
 import java.net.Socket;
-import java.nio.file.Path;
-import java.util.function.Consumer;
-import java.util.function.Function;
+import java.nio.file.*;
+import java.security.MessageDigest;
+import java.util.function.LongConsumer;
+import static com.anonet.anonetclient.transfer.TransferProtocol.*;
 
 public final class LanFileReceiver {
+    private LanFileReceiver() {}
 
-    private static final AnonetLogger LOG = AnonetLogger.get(LanFileReceiver.class);
-
-    private final LocalIdentity localIdentity;
-    private final int listenPort;
-    private final File downloadDirectory;
-    private volatile boolean running;
-    private volatile boolean cancelled;
-    private ServerSocket serverSocket;
-    private Consumer<TransferProgress> progressCallback;
-    private Consumer<File> fileReceivedCallback;
-    private Function<String, Boolean> trustChecker;
-    private RateLimiter rateLimiter;
-    private int actualPort;
-
-    public LanFileReceiver(LocalIdentity localIdentity, int listenPort, File downloadDirectory) {
-        this.localIdentity = localIdentity;
-        this.listenPort = listenPort;
-        this.downloadDirectory = downloadDirectory;
-        this.running = false;
-        this.cancelled = false;
+    @FunctionalInterface public interface Decision {
+        Path destination(String sender, FileMetadata offer) throws Exception;
     }
 
-    public void setProgressCallback(Consumer<TransferProgress> callback) {
-        this.progressCallback = callback;
-    }
-
-    public void setFileReceivedCallback(Consumer<File> callback) {
-        this.fileReceivedCallback = callback;
-    }
-
-    public void setTrustChecker(Function<String, Boolean> trustChecker) {
-        this.trustChecker = trustChecker;
-    }
-
-    public void setRateLimiter(RateLimiter rateLimiter) {
-        this.rateLimiter = rateLimiter;
-    }
-
-    public int getActualPort() {
-        return actualPort;
-    }
-
-    public void startListening() throws IOException {
-        if (running) {
-            return;
-        }
-
-        if (!downloadDirectory.exists()) {
-            downloadDirectory.mkdirs();
-        }
-
-        serverSocket = bindPort(listenPort, 5);
-        serverSocket.setSoTimeout(0);
-        actualPort = serverSocket.getLocalPort();
-        running = true;
-        LOG.info("File receiver listening on port %d", actualPort);
-    }
-
-    public void acceptAndReceive() throws FileTransferException {
-        if (!running || serverSocket == null) {
-            throw new FileTransferException("Receiver not started");
-        }
-
-        Socket socket = null;
-        SecureSocketChannel secureChannel = null;
-
-        try {
-            reportProgress(0, 0, 0, 0, TransferProgress.TransferState.CONNECTING);
-
-            socket = serverSocket.accept();
-            if (rateLimiter != null && !rateLimiter.tryAcquire(socket.getInetAddress())) {
-                LOG.warn("Rate limit exceeded for %s", socket.getInetAddress().getHostAddress());
-                socket.close();
-                return;
+    public static Path receive(Socket socket, LocalIdentity me, Decision approval, LongConsumer progress)
+            throws Exception {
+        var auth = HandshakeHelper.performReceiverHandshake(socket, me);
+        try (var channel = auth.channel()) {
+            var first = channel.receiveMessage();
+            if (first.getMessageType() != MSG_FILE_METADATA) throw new IOException("Expected an offer");
+            var metadata = FileMetadata.fromBytes(first.getPayload());
+            Path dir = approval.destination(auth.peerFingerprint(), metadata);
+            if (dir == null) {
+                channel.sendMessage(MSG_ERROR, new byte[0]);
+                throw new TransferProblem(AppEvent.DECLINED, "Declined");
             }
-            socket.setSoTimeout(TransferProtocol.SOCKET_TIMEOUT_MS);
-
-            reportProgress(0, 0, 0, 0, TransferProgress.TransferState.HANDSHAKING);
-
-            HandshakeHelper.AuthenticatedChannel authChannel = HandshakeHelper.performReceiverHandshake(socket, localIdentity);
-            secureChannel = authChannel.channel();
-            String peerFingerprint = authChannel.peerFingerprint();
-            LOG.info("Peer fingerprint: %s", peerFingerprint.substring(0, Math.min(16, peerFingerprint.length())));
-
-            if (trustChecker != null && !trustChecker.apply(peerFingerprint)) {
-                LOG.warn("Untrusted peer rejected: %s", peerFingerprint.substring(0, Math.min(16, peerFingerprint.length())));
-                reportProgress(0, 0, 0, 0, TransferProgress.TransferState.FAILED);
-                return;
-            }
-
-            SecureSocketChannel.ReceivedMessage metadataMessage = secureChannel.receiveMessage();
-            if (metadataMessage.getMessageType() != TransferProtocol.MSG_FILE_METADATA) {
-                throw new FileTransferException("Expected file metadata, got: " + metadataMessage.getMessageType());
-            }
-
-            FileMetadata metadata = FileMetadata.fromBytes(metadataMessage.getPayload());
-            LOG.info("Receiving file: %s (%d bytes)", metadata.getFileName(), metadata.getFileSize());
-
-            reportProgress(0, metadata.getFileSize(), 0, metadata.getTotalChunks(), TransferProgress.TransferState.TRANSFERRING);
-
-            String safeName = Path.of(metadata.getFileName()).getFileName().toString();
-            if (safeName.isEmpty() || safeName.startsWith(".")) {
-                safeName = "received_" + System.currentTimeMillis();
-            }
-            if (safeName.length() > 255) {
-                safeName = safeName.substring(0, 255);
-            }
-            File outputFile = new File(downloadDirectory, safeName);
-            receiveFileChunks(secureChannel, metadata, outputFile);
-
-            secureChannel.sendMessage(TransferProtocol.MSG_TRANSFER_ACK, new byte[0]);
-
-            reportProgress(metadata.getFileSize(), metadata.getFileSize(), metadata.getTotalChunks(), metadata.getTotalChunks(), TransferProgress.TransferState.COMPLETED);
-            LOG.info("File received successfully: %s", metadata.getFileName());
-
-            if (fileReceivedCallback != null) {
-                fileReceivedCallback.accept(outputFile);
-            }
-
-        } catch (IOException e) {
-            LOG.error("File receive failed: %s", e.getMessage());
-            reportProgress(0, 0, 0, 0, TransferProgress.TransferState.FAILED);
-            throw new FileTransferException("File receive failed: " + e.getMessage(), e);
-        } finally {
-            if (secureChannel != null) {
-                secureChannel.close();
-            } else if (socket != null) {
-                try {
-                    socket.close();
-                } catch (IOException ignored) {
+            try (var save = new Downloads(dir, metadata)) {
+                channel.sendMessage(MSG_ACCEPT, new byte[0]);
+                var hash = MessageDigest.getInstance("SHA-256");
+                long received = 0;
+                for (int i = 0; i < metadata.getTotalChunks(); i++) {
+                    var packet = channel.receiveMessage();
+                    if (packet.getMessageType() != MSG_FILE_CHUNK) throw new TransferProblem(AppEvent.INVALID_FILE, "Missing chunk");
+                    var chunk = FileChunk.fromBytes(packet.getPayload());
+                    if (chunk.getChunkIndex() != i ||
+                            chunk.getDataLength() != Math.min(CHUNK_SIZE, metadata.getFileSize() - received))
+                        throw new TransferProblem(AppEvent.INVALID_FILE, "Invalid chunk");
+                    byte[] data = chunk.getData();
+                    save.append(data);
+                    hash.update(data);
+                    received += data.length;
+                    progress.accept(received);
                 }
+                var last = channel.receiveMessage();
+                byte[] digest = hash.digest();
+                if (last.getMessageType() != MSG_TRANSFER_COMPLETE || !MessageDigest.isEqual(last.getPayload(), digest))
+                    throw new TransferProblem(AppEvent.INVALID_FILE, "Could not verify the complete file");
+                Path saved = save.finish();
+                channel.sendMessage(MSG_TRANSFER_ACK, digest);
+                return saved;
             }
         }
-    }
-
-    private void receiveFileChunks(SecureSocketChannel channel, FileMetadata metadata, File outputFile) throws IOException {
-        long bytesReceived = 0;
-        int chunksReceived = 0;
-
-        try (FileOutputStream fos = new FileOutputStream(outputFile)) {
-            while (bytesReceived < metadata.getFileSize() && !cancelled) {
-                SecureSocketChannel.ReceivedMessage message = channel.receiveMessage();
-
-                if (message.getMessageType() == TransferProtocol.MSG_TRANSFER_COMPLETE) {
-                    break;
-                }
-
-                if (message.getMessageType() != TransferProtocol.MSG_FILE_CHUNK) {
-                    throw new FileTransferException("Unexpected message type: " + message.getMessageType());
-                }
-
-                FileChunk chunk = FileChunk.fromBytes(message.getPayload());
-
-                if (chunk.getChunkIndex() != chunksReceived) {
-                    throw new FileTransferException("Chunk out of order. Expected: " + chunksReceived + ", got: " + chunk.getChunkIndex());
-                }
-
-                fos.write(chunk.getData());
-                bytesReceived += chunk.getDataLength();
-                chunksReceived++;
-
-                reportProgress(bytesReceived, metadata.getFileSize(), chunksReceived, metadata.getTotalChunks(), TransferProgress.TransferState.TRANSFERRING);
-            }
-        }
-
-        if (cancelled) {
-            outputFile.delete();
-            throw new FileTransferException("Transfer was cancelled");
-        }
-
-        if (bytesReceived != metadata.getFileSize()) {
-            outputFile.delete();
-            throw new FileTransferException("File size mismatch. Expected: " + metadata.getFileSize() + ", received: " + bytesReceived);
-        }
-
-        reportProgress(bytesReceived, metadata.getFileSize(), chunksReceived, metadata.getTotalChunks(), TransferProgress.TransferState.COMPLETING);
-    }
-
-    public void stop() {
-        running = false;
-        cancelled = true;
-        LOG.info("File receiver stopped");
-        if (serverSocket != null && !serverSocket.isClosed()) {
-            try {
-                serverSocket.close();
-            } catch (IOException ignored) {
-            }
-        }
-    }
-
-    public boolean isRunning() {
-        return running;
-    }
-
-    public int getListenPort() {
-        return listenPort;
-    }
-
-    private void reportProgress(long bytesTransferred, long totalBytes, int chunksTransferred, int totalChunks, TransferProgress.TransferState state) {
-        if (progressCallback != null) {
-            TransferProgress progress = new TransferProgress(bytesTransferred, totalBytes, chunksTransferred, totalChunks, state);
-            progressCallback.accept(progress);
-        }
-    }
-
-    private ServerSocket bindPort(int preferredPort, int maxRetries) throws IOException {
-        for (int i = 0; i <= maxRetries; i++) {
-            try {
-                return new ServerSocket(preferredPort + i);
-            } catch (BindException e) {
-                if (i == maxRetries) throw e;
-                LOG.warn("Port %d in use, trying %d", preferredPort + i, preferredPort + i + 1);
-            }
-        }
-        throw new IOException("No available port");
     }
 }

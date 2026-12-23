@@ -58,6 +58,12 @@ public final class LanDiscoveryService {
         });
     }
 
+    private java.util.function.Supplier<byte[]> advertisement;
+
+    public void advertise(java.util.function.Supplier<byte[]> value) {
+        this.advertisement = value;
+    }
+
     public void start() {
         if (running.compareAndSet(false, true)) {
             String fingerprint = localIdentity.getFingerprint();
@@ -65,8 +71,14 @@ public final class LanDiscoveryService {
             broadcaster = new LanBroadcaster(fingerprint);
             listener = new LanListener(fingerprint, this::onPeerDiscovered);
 
-            listener.start();
-            broadcaster.start();
+            broadcaster.advertise(advertisement);
+            try {
+                listener.start();
+                broadcaster.start();
+            } catch (RuntimeException failure) {
+                stop();
+                throw failure;
+            }
 
             cleanupScheduler.scheduleAtFixedRate(
                     this::cleanupStalePeers,
@@ -80,12 +92,7 @@ public final class LanDiscoveryService {
 
     public void stop() {
         if (running.compareAndSet(true, false)) {
-            cleanupScheduler.shutdown();
-            try {
-                cleanupScheduler.awaitTermination(1, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            cleanupScheduler.shutdownNow();
 
             if (broadcaster != null) {
                 broadcaster.stop();
@@ -120,24 +127,15 @@ public final class LanDiscoveryService {
         }
     }
 
-    private void onPeerDiscovered(InetAddress address, String fingerprint, int dhtPort) {
-        LanPeer existingPeer = discoveredPeers.get(fingerprint);
-
-        if (existingPeer != null) {
-            existingPeer.updateLastSeen();
-            if (!existingPeer.getIpAddress().equals(address)) {
-                existingPeer.updateAddress(address);
-                LOG.info("LAN peer %s changed IP to %s", fingerprint.substring(0, 8), address.getHostAddress());
-                notifyPeersChanged();
-            }
-            if (dhtPort > 0 && existingPeer.getDhtPort() != dhtPort) {
-                existingPeer.setDhtPort(dhtPort);
-            }
-        } else {
-            LanPeer newPeer = new LanPeer(address, fingerprint, dhtPort);
-            discoveredPeers.put(fingerprint, newPeer);
-            notifyPeersChanged();
-        }
+    private void onPeerDiscovered(InetAddress address, com.anonet.anonetclient.dht.PeerAnnouncement record) {
+        var ports = record.getPortCandidates();
+        if (ports.isEmpty() || record.isExpired(30_000)) return;
+        var peer = new LanPeer(address, record.getFingerprint(), ports.size() > 1 ? ports.get(1) : 0);
+        peer.setAnnouncement(record);
+        LanPeer old = discoveredPeers.put(record.getFingerprint(), peer);
+        if (old == null || !old.getIpAddress().equals(address)
+                || !old.getAnnouncement().getUsername().equals(record.getUsername())
+                || !old.getAnnouncement().getPortCandidates().equals(ports)) notifyPeersChanged();
     }
 
     private void cleanupStalePeers() {

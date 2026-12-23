@@ -52,7 +52,7 @@ public final class NodeId implements Comparable<NodeId> {
     public static NodeId fromString(String input) {
         try {
             MessageDigest sha1 = MessageDigest.getInstance("SHA-1");
-            byte[] hash = sha1.digest(input.getBytes());
+            byte[] hash = sha1.digest(input.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return new NodeId(hash);
         } catch (NoSuchAlgorithmException e) {
             throw new RuntimeException("SHA-1 not available", e);
@@ -84,7 +84,7 @@ public final class NodeId implements Comparable<NodeId> {
             int b = distance.id[i] & 0xFF;
             if (b != 0) {
                 int bitIndex = 7 - Integer.numberOfLeadingZeros(b) + 24;
-                return (ID_LENGTH_BYTES - 1 - i) * 8 + (7 - Integer.numberOfLeadingZeros(b));
+                return (ID_LENGTH_BYTES - 1 - i) * 8 + bitIndex;
             }
         }
         return 0;

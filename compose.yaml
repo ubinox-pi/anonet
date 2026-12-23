@@ -1,0 +1,17 @@
+services:
+  relay:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${ANONET_PUBLIC_PORT:-443}:51822/tcp"
+    environment:
+      ANONET_KEYSTORE: /run/anonet/relay.p12
+      ANONET_KEYSTORE_PASSWORD_FILE: /run/anonet/relay-password.txt
+    volumes:
+      - "${ANONET_TLS_DIR:?Set ANONET_TLS_DIR to the absolute certificate directory}:/run/anonet:ro"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=16m
+    mem_limit: 512m

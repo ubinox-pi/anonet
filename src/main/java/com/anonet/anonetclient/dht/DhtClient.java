@@ -160,100 +160,27 @@ public final class DhtClient {
     }
 
     private Optional<PeerAnnouncement> iterativeFindValue(NodeId key) {
-        Optional<byte[]> localStored = node.getStorage().get(key);
-        if (localStored.isPresent()) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(LOOKUP_TIMEOUT_MS);
+        Set<NodeId> queried = new java.util.HashSet<>();
+        while (node.isRunning() && !Thread.currentThread().isInterrupted()) {
+            var match = node.getStorage().get(key).map(PeerAnnouncement::fromBytes)
+                    .filter(a -> a.validIdentity() && (a.getDhtKey().equals(key) || a.getFingerprintKey().equals(key)));
+            if (match.isPresent()) return match;
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) break;
+            var queries = node.getRoutingTable().getClosestContacts(key, KBucket.K).stream()
+                    .filter(c -> queried.add(c.getNodeId())).limit(DhtNode.ALPHA)
+                    .map(c -> node.findValue(key, c.getAddress())).toArray(CompletableFuture[]::new);
+            if (queries.length == 0) break;
             try {
-                PeerAnnouncement announcement = PeerAnnouncement.fromBytes(localStored.get());
-                if (announcement.verify()) {
-                    LOG.info("Found announcement in local storage for key %s", key.toShortHex());
-                    return Optional.of(announcement);
-                }
-            } catch (Exception e) {
-                LOG.warn("Invalid local announcement data: %s", e.getMessage());
-            }
-        }
-
-        Set<NodeId> queried = new HashSet<>();
-        List<DhtContact> candidates = new ArrayList<>(node.getRoutingTable().getClosestContacts(key, KBucket.K));
-
-        LOG.debug("DHT lookup for key %s, initial candidates: %d", key.toShortHex(), candidates.size());
-
-        if (candidates.isEmpty()) {
-            LOG.warn("No DHT contacts available for lookup");
-            return Optional.empty();
-        }
-
-        long startTime = System.currentTimeMillis();
-
-        while (!candidates.isEmpty() && System.currentTimeMillis() - startTime < LOOKUP_TIMEOUT_MS) {
-            List<DhtContact> toQuery = new ArrayList<>();
-            for (DhtContact contact : candidates) {
-                if (!queried.contains(contact.getNodeId()) && toQuery.size() < DhtNode.ALPHA) {
-                    toQuery.add(contact);
-                    queried.add(contact.getNodeId());
-                }
-            }
-
-            if (toQuery.isEmpty()) {
-                break;
-            }
-
-            LOG.debug("Querying %d DHT contacts for key %s", toQuery.size(), key.toShortHex());
-
-            for (DhtContact contact : toQuery) {
-                LOG.debug("Sending FIND_VALUE to %s:%d", contact.getIp().getHostAddress(), contact.getPort());
-                node.findValue(key, contact.getAddress());
-            }
-
-            try {
-                Thread.sleep(2000);
+                CompletableFuture.allOf(queries).get(remaining, TimeUnit.NANOSECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
-            }
-
-            Optional<byte[]> stored = node.getStorage().get(key);
-            if (stored.isPresent()) {
-                try {
-                    PeerAnnouncement announcement = PeerAnnouncement.fromBytes(stored.get());
-                    if (announcement.verify()) {
-                        LOG.info("Found announcement via DHT query for key %s", key.toShortHex());
-                        return Optional.of(announcement);
-                    }
-                } catch (Exception e) {
-                    notifyStatus("Invalid announcement data: " + e.getMessage());
-                }
-            }
-
-            candidates = node.getRoutingTable().getClosestContacts(key, KBucket.K);
-        }
-
-        LOG.debug("DHT iterative lookup done, retrying all %d contacts once more for key %s", queried.size(), key.toShortHex());
-        for (DhtContact contact : node.getRoutingTable().getClosestContacts(key, KBucket.K)) {
-            node.findValue(key, contact.getAddress());
-        }
-
-        try {
-            Thread.sleep(3000);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
-        Optional<byte[]> finalCheck = node.getStorage().get(key);
-        if (finalCheck.isPresent()) {
-            try {
-                PeerAnnouncement announcement = PeerAnnouncement.fromBytes(finalCheck.get());
-                if (announcement.verify()) {
-                    LOG.info("Found announcement on retry for key %s", key.toShortHex());
-                    return Optional.of(announcement);
-                }
-            } catch (Exception e) {
-                LOG.warn("Invalid announcement on retry: %s", e.getMessage());
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+                break;
             }
         }
-
-        LOG.info("DHT lookup completed, no result found for key %s (queried %d nodes)", key.toShortHex(), queried.size());
-
         return Optional.empty();
     }
 

@@ -18,202 +18,80 @@
 
 package com.anonet.anonetclient.ui;
 
-import javafx.collections.FXCollections;
-import javafx.collections.ObservableList;
-import javafx.geometry.Insets;
-import javafx.geometry.Pos;
-import javafx.scene.control.Button;
-import javafx.scene.control.Label;
-import javafx.scene.control.ListCell;
-import javafx.scene.control.ListView;
-import javafx.scene.layout.HBox;
-import javafx.scene.layout.Priority;
-import javafx.scene.layout.VBox;
-import javafx.scene.text.Font;
-import javafx.scene.text.FontWeight;
-
-import java.io.File;
-import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
+import com.anonet.anonetclient.transfer.FileTransferService.*;
+import javafx.geometry.*;
+import javafx.scene.control.*;
+import javafx.scene.layout.*;
+import java.time.*;
 import java.time.format.DateTimeFormatter;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.*;
+import static com.anonet.anonetclient.ui.Ui.*;
 
-public final class TransferHistoryPanel extends VBox {
+final class TransferHistoryPanel extends VBox {
+    private final VBox entries = stack(10);
+    private final AnonetApplication app;
+    private final Map<Job,VBox> cards = new LinkedHashMap<>();
 
-    private final ObservableList<TransferRecord> historyList;
-    private final CopyOnWriteArrayList<TransferRecord> allRecords;
-    private final ListView<TransferRecord> listView;
-    private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("MMM dd, HH:mm");
-    private static final int MAX_HISTORY = 100;
-
-    public TransferHistoryPanel() {
-        this.historyList = FXCollections.observableArrayList();
-        this.allRecords = new CopyOnWriteArrayList<>();
-
-        setSpacing(10);
-        setPadding(new Insets(10));
-        setStyle("-fx-background-color: #16213e; -fx-background-radius: 5;");
-
-        Label title = new Label("📋 Transfer History");
-        title.setFont(Font.font("System", FontWeight.BOLD, 14));
-        title.setStyle("-fx-text-fill: #ffffff;");
-
-        listView = new ListView<>(historyList);
-        listView.setCellFactory(lv -> new TransferRecordCell());
-        listView.setStyle("-fx-background-color: #0f3460; -fx-control-inner-background: #0f3460;");
-        listView.setPrefHeight(200);
-        VBox.setVgrow(listView, Priority.ALWAYS);
-
-        HBox buttonBox = new HBox(10);
-        buttonBox.setAlignment(Pos.CENTER_RIGHT);
-
-        Button clearButton = new Button("Clear History");
-        clearButton.setStyle("-fx-background-color: #e94560; -fx-text-fill: #ffffff; -fx-font-size: 10; -fx-cursor: hand;");
-        clearButton.setOnAction(e -> clearHistory());
-
-        buttonBox.getChildren().add(clearButton);
-
-        Label emptyLabel = new Label("No transfers yet");
-        emptyLabel.setStyle("-fx-text-fill: #a0a0a0;");
-        listView.setPlaceholder(emptyLabel);
-
-        getChildren().addAll(title, listView, buttonBox);
-    }
-
-    public void addSentRecord(String fileName, long fileSize, String recipientUsername, boolean success) {
-        TransferRecord record = new TransferRecord(
-            TransferDirection.SENT,
-            fileName,
-            fileSize,
-            recipientUsername,
-            System.currentTimeMillis(),
-            success ? TransferStatus.COMPLETED : TransferStatus.FAILED
-        );
-        addRecord(record);
-    }
-
-    public void addReceivedRecord(String fileName, long fileSize, String senderUsername, boolean success) {
-        TransferRecord record = new TransferRecord(
-            TransferDirection.RECEIVED,
-            fileName,
-            fileSize,
-            senderUsername,
-            System.currentTimeMillis(),
-            success ? TransferStatus.COMPLETED : TransferStatus.FAILED
-        );
-        addRecord(record);
-    }
-
-    public void addRecord(TransferRecord record) {
-        allRecords.add(0, record);
-        while (allRecords.size() > MAX_HISTORY) {
-            allRecords.remove(allRecords.size() - 1);
-        }
-        javafx.application.Platform.runLater(() -> {
-            historyList.setAll(allRecords);
-        });
-    }
-
-    public void clearHistory() {
-        allRecords.clear();
-        javafx.application.Platform.runLater(historyList::clear);
-    }
-
-    public int getHistoryCount() {
-        return allRecords.size();
-    }
-
-    private static class TransferRecordCell extends ListCell<TransferRecord> {
-        @Override
-        protected void updateItem(TransferRecord record, boolean empty) {
-            super.updateItem(record, empty);
-            if (empty || record == null) {
-                setGraphic(null);
-                setText(null);
-            } else {
-                HBox cell = new HBox(10);
-                cell.setAlignment(Pos.CENTER_LEFT);
-                cell.setPadding(new Insets(5));
-
-                String icon = record.direction == TransferDirection.SENT ? "📤" : "📥";
-                String statusIcon = switch (record.status) {
-                    case COMPLETED -> "✓";
-                    case FAILED -> "✗";
-                    case IN_PROGRESS -> "⏳";
-                    case CANCELLED -> "⊘";
-                };
-
-                Label iconLabel = new Label(icon);
-                iconLabel.setStyle("-fx-font-size: 16;");
-
-                VBox infoBox = new VBox(2);
-                Label fileLabel = new Label(record.fileName);
-                fileLabel.setStyle("-fx-text-fill: #ffffff; -fx-font-weight: bold; -fx-font-size: 11;");
-
-                String sizeStr = formatFileSize(record.fileSize);
-                String timeStr = formatTime(record.timestamp);
-                Label detailLabel = new Label(sizeStr + " • " + record.peerUsername + " • " + timeStr);
-                detailLabel.setStyle("-fx-text-fill: #a0a0a0; -fx-font-size: 9;");
-
-                infoBox.getChildren().addAll(fileLabel, detailLabel);
-                HBox.setHgrow(infoBox, Priority.ALWAYS);
-
-                Label statusLabel = new Label(statusIcon);
-                statusLabel.setStyle(record.status == TransferStatus.COMPLETED ?
-                    "-fx-text-fill: #16c79a; -fx-font-size: 14;" :
-                    "-fx-text-fill: #e94560; -fx-font-size: 14;");
-
-                cell.getChildren().addAll(iconLabel, infoBox, statusLabel);
-                setGraphic(cell);
-                setStyle("-fx-background-color: transparent;");
+    TransferHistoryPanel(AnonetApplication app) {
+        super(14);
+        this.app = app;
+        getChildren().addAll(row(8,label("This session","section"),spring(),button("Clear finished","compact",() -> {
+            if (confirm(app.stage,"Clear finished transfers?","This removes completed and failed rows. Files are kept.","Clear")) {
+                cards.entrySet().removeIf(entry -> !entry.getKey().active());
+                populate();
             }
-        }
+        })),entries);
+        populate();
+    }
 
-        private String formatFileSize(long bytes) {
-            if (bytes < 1024) return bytes + " B";
-            if (bytes < 1024 * 1024) return String.format("%.1f KB", bytes / 1024.0);
-            if (bytes < 1024 * 1024 * 1024) return String.format("%.1f MB", bytes / (1024.0 * 1024));
-            return String.format("%.2f GB", bytes / (1024.0 * 1024 * 1024));
+    void update(Job job) {
+        if (!cards.containsKey(job)) {
+            var card = style(stack(10),"surface");
+            cards.put(job,card);
+            if (cards.size() > 100) cards.keySet().stream().filter(j -> !j.active()).findFirst().ifPresent(cards::remove);
+            populate();
         }
-
-        private String formatTime(long timestamp) {
-            LocalDateTime time = LocalDateTime.ofInstant(Instant.ofEpochMilli(timestamp), ZoneId.systemDefault());
-            return time.format(TIME_FORMAT);
+        var card = cards.get(job);
+        if (card == null) return;
+        var name = grow(label(job.filename,"strong"));
+        name.setMinWidth(40);
+        name.setTooltip(new Tooltip(job.filename));
+        String state = switch(job.state) {
+            case CONNECTING -> "Connecting";
+            case OFFER -> "Awaiting approval";
+            case TRANSFERRING -> job.size == job.bytes ? "Verifying" : (job.bytes * 100 / job.size) + "%";
+            case FAILED -> "Failed";
+            case CANCELED -> "Canceled";
+            case COMPLETE -> job.received ? "Received" : "Sent";
+        };
+        var outcome = label(state,job.state == State.FAILED ? "error strong" : "good strong");
+        outcome.setMinWidth(USE_PREF_SIZE);
+        var peer = app.peerName(job.peer);
+        String time = DateTimeFormatter.ofPattern("HH:mm").format(Instant.ofEpochMilli(job.started).atZone(ZoneId.systemDefault()));
+        var details = note((job.received ? "From " : "To ") + peer + "   ·   " + size(job.size) + "   ·   " +
+                (job.route == Route.LOCAL ? "Local network" : job.relay == null ? "Automatic relay" : job.relay) + "   ·   " + time);
+        card.getChildren().setAll(row(10,icon(job.received ? "down":"send"),name,outcome),details);
+        if (job.active()) {
+            var progress = new ProgressBar(job.size == 0 || job.bytes == 0 ? -1 : (double) job.bytes / job.size);
+            progress.setAccessibleText(job.filename);
+            card.getChildren().add(row(10,grow(progress),button("Cancel","compact",job::cancel)));
+        } else if (job.state == State.FAILED) {
+            var issue = row(8,grow(style(note(job.error),"error")));
+            if (!job.received) issue.getChildren().add(button("Retry","compact",() -> app.retry(job)));
+            card.getChildren().add(issue);
+        } else if (job.state == State.COMPLETE && job.file != null) {
+            card.getChildren().add(button("Open folder","plain compact",() ->
+                    app.getHostServices().showDocument(job.file.toAbsolutePath().getParent().toUri().toString())));
         }
     }
 
-    public enum TransferDirection {
-        SENT, RECEIVED
-    }
-
-    public enum TransferStatus {
-        IN_PROGRESS, COMPLETED, FAILED, CANCELLED
-    }
-
-    public static final class TransferRecord {
-        private final TransferDirection direction;
-        private final String fileName;
-        private final long fileSize;
-        private final String peerUsername;
-        private final long timestamp;
-        private final TransferStatus status;
-
-        public TransferRecord(TransferDirection direction, String fileName, long fileSize,
-                            String peerUsername, long timestamp, TransferStatus status) {
-            this.direction = direction;
-            this.fileName = fileName;
-            this.fileSize = fileSize;
-            this.peerUsername = peerUsername;
-            this.timestamp = timestamp;
-            this.status = status;
-        }
-
-        public TransferDirection getDirection() { return direction; }
-        public String getFileName() { return fileName; }
-        public long getFileSize() { return fileSize; }
-        public String getPeerUsername() { return peerUsername; }
-        public long getTimestamp() { return timestamp; }
-        public TransferStatus getStatus() { return status; }
+    private void populate() {
+        entries.getChildren().clear();
+        var items = new ArrayList<>(cards.values());
+        Collections.reverse(items);
+        entries.getChildren().addAll(items);
+        if (items.isEmpty()) entries.getChildren().add(style(stack(10,label("No transfers yet","section"),
+                note("Sent and received files will appear here until you close Anonet."),
+                button("Send a file","primary",() -> app.navigate(0))),"surface"));
     }
 }

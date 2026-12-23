@@ -110,10 +110,12 @@ public final class DhtContact {
         NodeId nodeId = new NodeId(nodeIdBytes);
 
         int ipOffset = offset + NodeId.ID_LENGTH_BYTES;
-        byte[] ipBytes = new byte[4];
-        System.arraycopy(data, ipOffset, ipBytes, 0, 4);
+        int length = data.length - ipOffset - 2;
+        if (length != 4 && length != 16) throw new IllegalArgumentException("Invalid address family");
+        byte[] ipBytes = new byte[length];
+        System.arraycopy(data, ipOffset, ipBytes, 0, length);
 
-        int portOffset = ipOffset + 4;
+        int portOffset = ipOffset + length;
         int port = ((data[portOffset] & 0xFF) << 8) | (data[portOffset + 1] & 0xFF);
 
         try {

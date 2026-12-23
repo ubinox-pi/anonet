@@ -23,7 +23,7 @@ public final class TransferProtocol {
 
     public static final int TRANSFER_PORT = 51821;
     public static final int CHUNK_SIZE = 65536;
-    public static final int SOCKET_TIMEOUT_MS = 30000;
+    public static final int SOCKET_TIMEOUT_MS = 120000;
     public static final int CONNECT_TIMEOUT_MS = 10000;
 
     public static final byte MSG_HANDSHAKE_INIT = 0x01;
@@ -33,6 +33,9 @@ public final class TransferProtocol {
     public static final byte MSG_TRANSFER_COMPLETE = 0x05;
     public static final byte MSG_TRANSFER_ACK = 0x06;
     public static final byte MSG_ERROR = 0x0F;
+
+    public static final byte MSG_ACCEPT = 0x07;
+    public static final long MAX_BYTES = 1L << 40;
 
     private TransferProtocol() {
     }

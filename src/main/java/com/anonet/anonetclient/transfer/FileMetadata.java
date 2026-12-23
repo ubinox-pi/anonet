@@ -29,15 +29,18 @@ public final class FileMetadata {
     private final int totalChunks;
 
     public FileMetadata(String fileName, long fileSize) {
+        if (fileName == null || fileName.isBlank() || fileName.length() > 255
+                || fileName.getBytes(StandardCharsets.UTF_8).length > 255
+                || fileName.contains("/") || fileName.contains("\\") || fileName.contains(":")
+                || fileName.startsWith(".") || fileName.endsWith(" ") || fileName.endsWith(".")
+                || fileName.matches("(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\\..*)?$")
+                || fileName.chars().anyMatch(ch -> Character.isISOControl(ch) || "<>\"|?*".indexOf(ch) >= 0
+                        || ch >= 0x202a && ch <= 0x202e || ch >= 0x2066 && ch <= 0x2069)
+                || fileSize < 0 || fileSize > TransferProtocol.MAX_BYTES)
+            throw new IllegalArgumentException("Unsupported filename or size");
         this.fileName = fileName;
         this.fileSize = fileSize;
         this.totalChunks = (int) Math.ceil((double) fileSize / TransferProtocol.CHUNK_SIZE);
-    }
-
-    private FileMetadata(String fileName, long fileSize, int totalChunks) {
-        this.fileName = fileName;
-        this.fileSize = fileSize;
-        this.totalChunks = totalChunks;
     }
 
     public String getFileName() {
@@ -65,11 +68,17 @@ public final class FileMetadata {
     public static FileMetadata fromBytes(byte[] data) {
         ByteBuffer buffer = ByteBuffer.wrap(data);
         int fileNameLength = buffer.getInt();
+        if (fileNameLength < 1 || fileNameLength > 255 || fileNameLength != buffer.remaining() - 12)
+            throw new IllegalArgumentException("Invalid metadata length");
         byte[] fileNameBytes = new byte[fileNameLength];
         buffer.get(fileNameBytes);
         String fileName = new String(fileNameBytes, StandardCharsets.UTF_8);
+        if (!java.util.Arrays.equals(fileNameBytes,fileName.getBytes(StandardCharsets.UTF_8)))
+            throw new IllegalArgumentException("Invalid filename encoding");
         long fileSize = buffer.getLong();
         int totalChunks = buffer.getInt();
-        return new FileMetadata(fileName, fileSize, totalChunks);
+        FileMetadata metadata = new FileMetadata(fileName, fileSize);
+        if (metadata.getTotalChunks() != totalChunks) throw new IllegalArgumentException("Incorrect chunk count");
+        return metadata;
     }
 }

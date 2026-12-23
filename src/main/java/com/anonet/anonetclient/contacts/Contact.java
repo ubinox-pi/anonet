@@ -39,7 +39,8 @@ public final class Contact {
                    long addedAt, long lastSeen, boolean favorite, String notes) {
         this.displayName = Objects.requireNonNull(displayName, "displayName cannot be null");
         this.username = Objects.requireNonNull(username, "username cannot be null");
-        this.fingerprint = Objects.requireNonNull(fingerprint, "fingerprint cannot be null");
+        this.fingerprint = com.anonet.anonetclient.identity.AnonetId
+                .parseWithKeys(username, fingerprint, publicKey).fingerprint();
         this.publicKey = Objects.requireNonNull(publicKey, "publicKey cannot be null");
         this.addedAt = addedAt;
         this.lastSeen = lastSeen;
